@@ -19,4 +19,11 @@ typedef struct {
 
 bool iskra_p6_step(iskra_p6 *state, iskra_p6_inputs in);
 
+/* Asserted decoder strobes 1..4 as bits 0..3, given a logical ROM
+ * byte already clocked into RgM. This does not classify operands. */
+uint8_t iskra_p6_strobes(uint8_t byte);
+
+/* Project onto the ROM reader. Page and X1:30 are external inputs. */
+uint16_t iskra_p6_offset(const iskra_p6 *state, uint8_t page, bool x1_30_low);
+
 #endif

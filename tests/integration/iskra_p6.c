@@ -16,5 +16,13 @@ int main(void) {
   assert(!iskra_p6_step(&p, in) && p.low == 0xa5);
   in.clear = true;
   assert(iskra_p6_step(&p, in) && p.low == 0);
+  assert(iskra_p6_strobes(0x23) == 1);
+  assert(iskra_p6_strobes(0x3f) == 2);
+  assert(iskra_p6_strobes(0xf0) == 4);
+  assert(iskra_p6_strobes(0x58) == 8);
+  assert(iskra_p6_strobes(0x80) == 0);
+  p.low = 1;
+  assert(iskra_p6_offset(&p, 1, false) == 0x101);
+  assert(iskra_p6_offset(&p, 63, true) == 0x7f01);
   return 0;
 }

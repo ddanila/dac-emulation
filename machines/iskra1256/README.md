@@ -9,3 +9,9 @@ and 93–100 respectively. The other mux paths remain unresolved.
 Test with `make test-iskra-p6`. The separate Iskra hardware research
 repository compares this component with a structural Verilog model.
 There is no session kind or machine boot support yet.
+
+The reader packs the command line (counter bit 0), АП lines 1–7
+(counter bits 1–7), АП lines 8–13 (page), then X1:30. This projection
+does not determine the physical setting of X1:30. The strobe helper
+predicts which decode enables a byte would assert if latched. Firmware
+data and instruction boundaries must be established separately.
