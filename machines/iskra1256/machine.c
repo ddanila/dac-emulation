@@ -1,6 +1,21 @@
 #include "machine.h"
 #include <string.h>
 
+/* Idle P3 logic mode C writes all high even with unknown operands.
+ * Candidate D26 strobe during initialization and after a bus store. */
+static void idle_write(iskra_state *s) {
+  iskra_datapath bus = iskra_p3(s->regs, 0x3f, 0, (iskra_byte){0}, (iskra_byte){0});
+  iskra_p3_write(&s->regs, bus, true, false, false);
+}
+
+static bool store_accumulator(iskra_state *next, const iskra_state *old) {
+  next->route = iskra_route_bus(old->commands_n, (iskra_sources){.m3=old->regs.rgcm});
+  if (next->route.p3_select != 2) return false;
+  iskra_p2_load(&next->p2, ISKRA_FROM_M4, ISKRA_KEEP, next->route.m4, (iskra_word){0});
+  if (old->experiment.writeback) idle_write(next);
+  return true;
+}
+
 static void entry(iskra_machine *m, bool key) {
   iskra_start(&m->state.seq, key, m->profile.x1_30_low);
   m->state.seq.usp_valid = true; /* P6 D31.2 clear */
@@ -11,6 +26,7 @@ static void entry(iskra_machine *m, bool key) {
   m->state.call_withdrawn = m->state.cpu_call = m->state.read_unrouted = false;
   m->state.memory = (iskra_memory_bus){0};
   m->state.regs = (iskra_registers){0};
+  if (m->state.experiment.writeback) idle_write(&m->state);
   m->state.route = (iskra_route){0};
   /* P2 XL1 cells have port writes, no asynchronous clear. A held
    * Reset supplies no port strobes. Power has already cleared knowledge. */
@@ -31,6 +47,9 @@ void iskra_machine_power(iskra_machine *m) {
 
 bool iskra_machine_init(iskra_machine *m, const uint8_t *rom, size_t size, iskra_profile profile) {
   if (!m || !rom || size != ISKRA_ROM_SIZE ||
+      (profile.experiment.empty_expansion && !profile.experiment.writeback) ||
+      (profile.experiment.writeback && (!profile.experiment.local_cpu_byte ||
+        !profile.experiment.group_k || !profile.experiment.read)) ||
       (unsigned)profile.experiment.group_k > ISKRA_K_PRESET_MINUS ||
       (profile.experiment.select4.known & 3) ||
       (profile.experiment.select4.value & ~profile.experiment.select4.known) ||
@@ -74,6 +93,8 @@ bool iskra_machine_load(iskra_machine *m, const iskra_state *s) {
   iskra_experiment e = m->profile.experiment;
   if (!s || s->experiment.read != e.read ||
       s->experiment.group_k != e.group_k ||
+      s->experiment.writeback != e.writeback ||
+      s->experiment.empty_expansion != e.empty_expansion ||
       s->experiment.select4.known != e.select4.known ||
       s->experiment.select4.value != e.select4.value ||
       s->experiment.local_cpu_byte != e.local_cpu_byte ||
@@ -99,6 +120,7 @@ bool iskra_machine_load(iskra_machine *m, const iskra_state *s) {
 
 typedef struct {
   bool pv, ret, pk, tab, branch, indirect, carry_page, memory, store, load_rso, group_k, k_minus, short_a, literal, condition, arithmetic;
+  bool group_a, k1, short_read, indirect_store, group_b, b_store;
   unsigned pins;
 } controls;
 
@@ -115,6 +137,12 @@ static controls decode(uint8_t byte) {
     .memory = d.p4_d1 & 0x30,
     .group_k = d.p5_d3 & 0x0cc0,
     .k_minus = d.p5_d3 & ((1u << 6) | (1u << 10)), /* P5 D18.2 (drawing 2) */
+    .group_a = d.p5_d2 & 0xfcfc,
+    .k1 = d.p5_d3 & 0xc0,
+    .short_read = d.p5_d2 & (1u << 6),
+    .indirect_store = d.p5_d2 & (1u << 15),
+    .group_b = (byte & 0xb0) == 0x80,
+    .b_store = (byte & 0xf0) == 0xc0,
     .short_a = d.p5_d2 & (1u << 14),
     .load_rso = d.p4_d3 & (1u << 4),
     .store = d.p4_d1 & 0x20,
@@ -131,7 +159,8 @@ static controls decode(uint8_t byte) {
 /* Subset of P6 D30/D33 for address writes. During II.t1 a requested
  * continuation selects ROM. PV at II.t2 selects RgM/USP. */
 static unsigned source(controls c, bool request, unsigned lines) {
-  if (c.short_a && (lines & 2)) return 5;
+  if ((c.short_a || c.short_read || c.indirect) && (lines & 2)) return 5;
+  if (c.group_b && (lines & 2)) return 6;
   if (c.group_k && (lines & 2)) return 4;
   if (c.ret && (lines & 6)) return 1;
   if (c.pv && (lines & 32)) return 7;
@@ -163,7 +192,8 @@ iskra_memory_controls iskra_machine_memory_controls(const iskra_state *s) {
   };
   if (!p.access) return p;
   controls c = decode(s->seq.rgm);
-  if (c.memory || (c.short_a && s->experiment.local_cpu_byte)) {
+  if (c.memory || (c.short_a && s->experiment.local_cpu_byte) ||
+      (s->experiment.writeback && (c.k1 || c.short_read || c.indirect || c.group_b))) {
     /* D25 Q2 -> D8.2 -> D5 M22. D21 inverts the command
      * for the active-high P2 write trigger. */
     unsigned mux = iskra_route_bus(s->commands_n, (iskra_sources){0}).p3_select;
@@ -193,7 +223,20 @@ iskra_memory_controls iskra_machine_memory_controls(const iskra_state *s) {
 static bool start_call(iskra_state *s) {
   iskra_memory_controls p = iskra_machine_memory_controls(s);
   if (!p.write || !p.wide_n) return false;
-  if (s->experiment.local_cpu_byte && !p.eligible) return false;
+  if (s->experiment.local_cpu_byte && !p.eligible) {
+    if (!s->experiment.empty_expansion || p.resolved_n.known != 65535 ||
+        (p.resolved_n.data & 0xf000) == 0xf000 || s->amp_high_n.known ||
+        s->upper_n || s->wide_n) return false;
+    /* Optional missing-board timeout. Never alias high addresses onto P1. */
+    if (p.write == ISKRA_LOW) {
+      iskra_p2_load(&s->p2, ISKRA_FROM_MP, ISKRA_KEEP, (iskra_byte){0},
+                    (iskra_word){255,255});
+      s->read_unrouted = true;
+    }
+    s->events = ISKRA_EV_TIMEOUT;
+    ++s->edges;
+    return true;
+  }
   unsigned address;
   iskra_level upper = s->upper_n;
   if (s->amp_high_n.known || upper) {
@@ -249,6 +292,15 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
   const iskra_state *old = &m->state;
   if (old->reset) return ISKRA_HELD_RESET;
   if (old->cpu_call) return service_call(&m->state);
+  if (old->read_unrouted && old->experiment.writeback &&
+      decode(old->seq.rgm).indirect && old->timer.period == 0) {
+    /* First reply is the pointer. Hold RNO until II.t1 samples it. */
+    m->state.read_unrouted = false;
+    m->state.commands_n = 0x1ff ^ ISKRA_RNO_N;
+    m->state.events = 0;
+    ++m->state.edges;
+    return ISKRA_PROGRESS;
+  }
   if (old->read_unrouted && old->experiment.read != ISKRA_READ_STOP &&
       old->experiment.local_cpu_byte) {
     /* Candidate post-reply strobe. Never supply an accumulator value
@@ -269,6 +321,8 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
   iskra_state next;
   memcpy(&next, old, offsetof(iskra_state, ram));
   controls c = decode(old->seq.rgm);
+  bool wb = old->experiment.writeback;
+  bool indexed = wb && (c.short_read || c.indirect || c.group_b);
   bool k_trial = c.group_k && old->experiment.group_k != ISKRA_K_STOP;
   if (old->events & ISKRA_EV_ACCESS_SET) {
     if (start_call(&m->state)) return ISKRA_PROGRESS;
@@ -294,7 +348,11 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
   /* P3 D25/D26 retain the source through the following phase. */
   if (old->timer.clk && old->timer.q2 && !old->timer.q1 && old->seq.rgm_valid) {
     unsigned previous = iskra_timing_lines(&old->timer);
+    /* Candidate P4 D14/D34 store sources, sampled before t3. */
     next.commands_n = iskra_direct_commands(c.pk, c.tab, previous);
+    if (wb && (((previous & 2) && (c.short_a || c.b_store || c.k1)) ||
+               ((previous & 32) && c.indirect_store)))
+      next.commands_n &= ~ISKRA_RGCM_N;
     if ((c.store && (previous & 32)) || (c.load_rso && (previous & 1))) next.commands_n &= ~ISKRA_RGCM_N;
   }
   if (old->sampled && fc && k_trial && (lines & 2)) {
@@ -312,7 +370,8 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
   } else if (old->seq.rgm_valid) {
     if (f0 && (lines & 1)) {
       if (!c.pv && !c.ret && !c.branch && !c.condition && !c.literal &&
-          !c.pk && !c.tab && !c.memory && !c.short_a && !c.load_rso && !k_trial) {
+          !c.pk && !c.tab && !c.memory && !c.short_a && !c.load_rso && !k_trial &&
+          !indexed && !(wb && c.carry_page)) {
         if (m->profile.strict_data) return ISKRA_NEED_BUS;
         /* Unmodeled writes must not leave a stale known flag. */
         next.regs = (iskra_registers){0};
@@ -324,7 +383,7 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
     }
     /* P4 D33.2 clocks its grounded D when /I.t1 rises. D24's
      * arithmetic preset terms are inactive in the literal subset. */
-    if (c.literal && !old->timer.period && !old->timer.phase && next.timer.phase == 1)
+    if ((c.literal || wb) && !old->timer.period && !old->timer.phase && next.timer.phase == 1)
       next.regs.w0 = ISKRA_LOW;
     if (c.pv && !old->timer.period && old->timer.phase == 0 && next.timer.phase == 1)
       events |= ISKRA_EV_UP;
@@ -336,17 +395,17 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
     if (((iskra_timing_lines(&old->timer) & 2) && !(lines & 2)) || (lines & 32))
       next.tgr_n = ISKRA_HIGH;
     if (lines & 512) next.tgr_n = ISKRA_LOW;
-    /* P4 D34.2 clocks low at I.t2. D15.2 presets it at II.t1
-     * outside group B. P2 D30.6 inverts the complementary pin. */
+    /* P4 D15.2 pin 5 is net 137 (positive group A from X9:40).
+     * Only the second period can preset D34.2 after I.t2 clears it. */
     if (lines & 2) next.rso_enable = ISKRA_LOW;
-    if ((lines & 16) && ((old->seq.rgm & 0x30) || !(old->seq.rgm & 0xc0)))
-      next.rso_enable = ISKRA_HIGH;
+    if ((lines & 16) && c.group_a) next.rso_enable = ISKRA_HIGH;
     if (c.load_rso && f0 && (lines & 2)) {
       /* P4 D7.2/D6.3, X7:41 to P2 D9..12. */
       buses.m3 = old->regs.rgcm;
       next.route = iskra_route_bus(old->commands_n, buses);
       if (next.route.p3_select != 2) return ISKRA_NEED_M2;
       iskra_p2_load(&next.p2, ISKRA_KEEP, ISKRA_FROM_M4, next.route.m4, (iskra_word){0});
+      if (wb) idle_write(&next);
       events |= ISKRA_EV_RSO;
     }
     /* P6 D30.1. The two preset interpretations are isolated from
@@ -371,21 +430,38 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
       }
       events |= ISKRA_EV_K_BUS;
     }
-    if (c.short_a && f0 && (lines & 2)) {
+    if ((c.short_a || indexed) && f0 && (lines & 2)) {
       /* P6 D30/D33/D32, select 5. D1..3 pin 14 take raw RgM,
        * D4 pin 14 shares the low enable rail. D5..8 unresolved. */
-      if (source(c, old->request, lines) != 5) return ISKRA_NEED_MUX;
-      iskra_byte upper = old->experiment.select5;
-      buses.m3 = (iskra_byte){(~old->seq.rgm & 7) | upper.value, 15 | upper.known};
+      unsigned select = source(c, old->request, lines);
+      if (select == 5) {
+        iskra_byte upper = old->experiment.select5;
+        buses.m3 = (iskra_byte){(~old->seq.rgm & 7) | upper.value, 15 | upper.known};
+      } else if (select == 6) {
+        /* D1..4 pin 13, assuming high on the unused upper inputs. */
+        buses.m3 = (iskra_byte){(uint8_t)~old->seq.rgm | 0xf0, 255};
+      } else return ISKRA_NEED_MUX;
       next.route = iskra_route_bus(old->commands_n, buses);
       next.ao_n = next.route.m1;
       events |= ISKRA_EV_AO;
     }
-    /* P5 D9.2 and the I.t3 term of D7. Do not borrow the
-     * direct 24/25 transfer direction or external address fixture. */
-    if (c.short_a && f0 && (lines & 4)) events |= ISKRA_EV_ACCESS_SET;
+    /* Indirect group A reuses the first reply as AO. Only the
+     * second access sees the RSO page. K1 instead retains AO. */
+    if (wb && c.indirect && f0 && (lines & 16)) {
+      next.route = iskra_route_bus(0x1ff ^ ISKRA_RNO_N, buses);
+      next.ao_n = next.route.m1;
+      events |= ISKRA_EV_AO;
+    }
+    if (f0 && (((lines & 4) && (c.short_a || indexed || (wb && c.k1))) ||
+               ((lines & 64) && wb && c.indirect))) {
+      if (wb && !(old->commands_n & ISKRA_RGCM_N)) {
+        if (!store_accumulator(&next, old)) return ISKRA_NEED_M2;
+      }
+      events |= ISKRA_EV_ACCESS_SET;
+    }
     /* The later P4 D34 terms do not establish an I.t2 source. */
     if ((c.pk || c.tab) && f0 && (lines & 2)) return ISKRA_NEED_M2;
+    if (wb && c.condition && fc && (lines & 2)) idle_write(&next);
     if (c.ret) {
       if (f0 && (lines & 2)) events |= ISKRA_EV_LOAD;
       if ((lines & 4) && !old->timer.q1 && !old->timer.q2)
@@ -420,9 +496,7 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
       unsigned mux = iskra_route_bus(old->commands_n, buses).p3_select;
       if (mux != (c.store ? 2u : 0u)) return ISKRA_NEED_M2;
       if (mux == 2) {
-        buses.m3 = old->regs.rgcm;
-        next.route = iskra_route_bus(old->commands_n, buses);
-        iskra_p2_load(&next.p2, ISKRA_FROM_M4, ISKRA_KEEP, next.route.m4, (iskra_word){0});
+        if (!store_accumulator(&next, old)) return ISKRA_NEED_M2;
       }
       events |= ISKRA_EV_ACCESS_SET;
     }

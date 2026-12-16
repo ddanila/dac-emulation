@@ -24,7 +24,7 @@ enum {
   ISKRA_EV_AO = 1024, ISKRA_EV_ACCESS_SET = 2048,
   ISKRA_EV_CALL = 4096, ISKRA_EV_ANSWER = 8192, ISKRA_EV_RELEASE = 16384,
   ISKRA_EV_RSO = 32768, ISKRA_EV_DROP_CALL = 65536, ISKRA_EV_READ_ACC = 131072,
-  ISKRA_EV_K_BUS = 262144
+  ISKRA_EV_K_BUS = 262144, ISKRA_EV_TIMEOUT = 524288
 };
 /* Unverified board options. All zero preserves the evidence-only run. */
 typedef enum { ISKRA_READ_STOP, ISKRA_READ_IDLE, ISKRA_READ_PLUS } iskra_read_trial;
@@ -38,6 +38,9 @@ typedef struct {
   iskra_read_trial read;
   iskra_byte select4; /* D3..8 pin 15, raw bits 2..7 */
   iskra_k_trial group_k;
+  /* Candidate P4/P5 writeback and address sequencing. */
+  bool writeback;
+  bool empty_expansion; /* released data pins and timeout outside local RAM */
 } iskra_experiment;
 
 typedef struct {
