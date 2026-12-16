@@ -421,3 +421,12 @@ build/juku-profiles-sanitize: tests/integration/juku_profiles_test.c tests/integ
 .PHONY: test-juku-profiles-sanitize
 test-juku-profiles-sanitize: build/juku-profiles-sanitize
 	./build/juku-profiles-sanitize
+
+.PHONY: test-iskra-p6
+test: test-iskra-p6
+test-iskra-p6: build/iskra-p6-test
+	./build/iskra-p6-test
+
+build/iskra-p6-test: tests/integration/iskra_p6.c machines/iskra1256/p6.c machines/iskra1256/p6.h
+	mkdir -p build
+	$(CC) $(CFLAGS) -I. $(filter %.c,$^) -o $@
