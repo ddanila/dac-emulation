@@ -1,0 +1,52 @@
+#ifndef ISKRA1256_MACHINE_H
+#define ISKRA1256_MACHINE_H
+
+#include "keyboard.h"
+#include "sequencer.h"
+#include "timing.h"
+#include <stddef.h>
+
+/* Bounded ROM control model. No host instruction interpreter. */
+typedef enum {
+  ISKRA_PROGRESS, ISKRA_BUDGET, ISKRA_HELD_RESET, ISKRA_ROM_WAIT,
+  ISKRA_NEED_CONDITION, ISKRA_NEED_DATAPATH,
+  ISKRA_NEED_PERIOD, ISKRA_NEED_ALU, ISKRA_NEED_STACK, ISKRA_NEED_MUX, ISKRA_BREAK
+} iskra_result;
+
+enum {
+  ISKRA_EV_CAPTURE = 1, ISKRA_EV_COUNT = 2, ISKRA_EV_OPERAND = 4,
+  ISKRA_EV_LOAD = 8, ISKRA_EV_PAGE = 16, ISKRA_EV_STACK = 32,
+  ISKRA_EV_UP = 64, ISKRA_EV_DOWN = 128, ISKRA_EV_USP = 256
+};
+typedef struct {
+  bool x1_30_low;
+} iskra_profile;
+
+typedef struct {
+  iskra_sequencer seq;
+  iskra_timing timer;
+  iskra_keyboard keyboard;
+  uint64_t edges;
+  uint16_t events;
+  bool request, reset, ready;
+} iskra_state;
+
+typedef struct {
+  const uint8_t *rom;
+  iskra_profile profile;
+  iskra_state state;
+} iskra_machine;
+
+/* Borrow the logical reader image. Keep it alive for the machine lifetime. */
+bool iskra_machine_init(iskra_machine *m, const uint8_t *rom, size_t size, iskra_profile profile);
+void iskra_machine_power(iskra_machine *m);
+void iskra_machine_reset(iskra_machine *m, bool down);
+bool iskra_machine_contact(iskra_machine *m, unsigned sw, bool down);
+iskra_bus iskra_machine_observe(const iskra_machine *m);
+iskra_result iskra_machine_tick(iskra_machine *m);
+/* Stop before capturing at break_at. Use ISKRA_ROM_SIZE for no breakpoint. */
+iskra_result iskra_machine_run(iskra_machine *m, uint64_t budget, unsigned break_at);
+/* In-process checkpoints for replay against the same ROM and profile. */
+iskra_state iskra_machine_save(const iskra_machine *m);
+bool iskra_machine_load(iskra_machine *m, const iskra_state *s);
+#endif

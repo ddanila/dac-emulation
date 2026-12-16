@@ -13,8 +13,8 @@ int main(void) {
   assert(iskra_half_cycle(&t, (iskra_period_drive){.known_j = 3, .j = 2}));
   assert(t.phase == 0 && t.period == 2);
 
-  /* At II the high period bit depends on 221 or 231. A known high
-   * on 231 makes 221 irrelevant, even with no other inputs driven. */
+  /* At II the high period bit depends on 227 or 231. A known high
+   * on 231 makes 227 irrelevant, even with no other inputs driven. */
   t = (iskra_timing){.period = 1, .phase = 2, .clk = true, .q2 = true};
   assert(!iskra_half_cycle(&t, iskra_period_pins(&t, 0, 0)));
   assert(iskra_half_cycle(&t, iskra_period_pins(&t, ISKRA_P3_231, ISKRA_P3_231)));

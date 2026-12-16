@@ -448,3 +448,12 @@ test-iskra-sequencer: build/iskra-sequencer-test
 build/iskra-sequencer-test: tests/integration/iskra_sequencer.c $(foreach part,fetch timing sequencer p6 decode,machines/iskra1256/$(part).c machines/iskra1256/$(part).h)
 	mkdir -p build
 	$(CC) $(CFLAGS) -I. $(filter %.c,$^) -o $@
+
+.PHONY: test-iskra-machine
+test: test-iskra-machine
+test-iskra-machine: build/iskra-machine-test
+	./build/iskra-machine-test
+
+build/iskra-machine-test: tests/integration/iskra_machine.c $(foreach part,ram alu machine keyboard timing sequencer p6 decode,machines/iskra1256/$(part).c machines/iskra1256/$(part).h)
+	mkdir -p build
+	$(CC) $(CFLAGS) -I. $(filter %.c,$^) -o $@

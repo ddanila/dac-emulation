@@ -41,7 +41,7 @@ iskra_period_drive iskra_period_pins(const iskra_timing *t, unsigned pins, unsig
     bool n231 = v & ISKRA_P3_231;
     bool enable = (p < 2 || n231) && !(p == 3 && (v & ISKRA_P3_234));
     unsigned j = (enable && (v & ISKRA_P3_105)) |
-                 (((p & 1) && (n231 || !(v & ISKRA_P3_221))) << 1);
+                 (((p & 1) && (n231 || !(v & ISKRA_P3_227))) << 1);
     unsigned k = enable | ((!n231 || (p & 1)) << 1);
     all_j &= j;
     all_k &= k;

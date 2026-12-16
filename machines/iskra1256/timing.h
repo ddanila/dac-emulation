@@ -24,7 +24,7 @@ bool iskra_half_cycle(iskra_timing *t, iskra_period_drive drive);
 uint16_t iskra_timing_lines(const iskra_timing *t);
 
 enum {
-  ISKRA_P3_105 = 1, ISKRA_P3_221 = 2, ISKRA_P3_231 = 4, ISKRA_P3_234 = 8
+  ISKRA_P3_105 = 1, ISKRA_P3_227 = 2, ISKRA_P3_231 = 4, ISKRA_P3_234 = 8
 };
 /* Raw connector levels, set a bit in known for each driven input. */
 iskra_period_drive iskra_period_pins(const iskra_timing *t, unsigned pins, unsigned known);
