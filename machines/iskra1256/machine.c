@@ -1,10 +1,16 @@
 #include "machine.h"
+#include <string.h>
 
 static void entry(iskra_machine *m, bool key) {
   iskra_start(&m->state.seq, key, m->profile.x1_30_low);
   m->state.seq.usp_valid = true; /* P6 D31.2 clear */
   m->state.timer = (iskra_timing){0};
   m->state.events = 0;
+  m->state.memory = (iskra_memory_bus){0};
+  m->state.regs = (iskra_registers){0};
+  m->state.route = (iskra_route){0};
+  m->state.sample = (iskra_datapath){0};
+  m->state.sampled = false;
   m->state.request = !key;
   m->state.reset = key;
 }
@@ -50,7 +56,10 @@ iskra_bus iskra_machine_observe(const iskra_machine *m) {
 iskra_state iskra_machine_save(const iskra_machine *m) { return m->state; }
 
 bool iskra_machine_load(iskra_machine *m, const iskra_state *s) {
-  if (!s || s->seq.x1_30_low != m->profile.x1_30_low || s->seq.sp >= 16 ||
+  if (!s || (s->memory.answered && !s->memory.pending) ||
+      (s->memory.pending && s->memory.request.address >= 2048) ||
+      s->regs.w0 > ISKRA_HIGH || s->regs.w1 > ISKRA_HIGH || s->regs.w2 > ISKRA_HIGH ||
+      s->seq.x1_30_low != m->profile.x1_30_low || s->seq.sp >= 16 ||
       s->seq.page >= 64 || s->timer.period >= 4 || s->timer.phase >= 3 ||
       s->reset != iskra_reset_pressed(&s->keyboard))
     return false;
@@ -59,7 +68,7 @@ bool iskra_machine_load(iskra_machine *m, const iskra_state *s) {
 }
 
 typedef struct {
-  bool pv, ret, pk, carry_page, memory, literal, condition, arithmetic;
+  bool pv, ret, pk, tab, branch, indirect, carry_page, memory, literal, condition, arithmetic;
   unsigned pins;
 } controls;
 
@@ -69,11 +78,14 @@ static controls decode(uint8_t byte) {
     .pv = byte < 32,                     /* P5 D5 pin 7 */
     .ret = d.p4_d3 & (1u << 12),
     .pk = d.p4_d3 & (1u << 9),
+    .tab = d.p4_d1 & (1u << 6),
+    .branch = d.p4_d1 & (1u << 15),
+    .indirect = d.p5_d2 & 0x8080,
     .carry_page = d.p4_d3 & (1u << 10),
     .memory = d.p4_d1 & 0x30,
     .literal = d.p4_d1 & 0xf,
     .condition = d.p4_d1 & 0x7000,
-    .arithmetic = (d.p4_d1 & 2) || (d.p4_d3 & (1u << 6))
+    .arithmetic = d.p4_d3 & ((1u << 5) | (1u << 6)) /* X9:24,29 */
   };
   if (iskra_cycle_pin(byte)) c.pins |= ISKRA_P3_105;
   if (!c.pk) c.pins |= ISKRA_P3_227;
@@ -99,8 +111,12 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
   const iskra_state *old = &m->state;
   if (old->reset) return ISKRA_HELD_RESET;
   if (old->request && !old->ready) return ISKRA_ROM_WAIT;
-  iskra_state next = *old;
+  if (old->memory.pending) return ISKRA_MEMORY_WAIT;
+  iskra_state next;
+  memcpy(&next, old, offsetof(iskra_state, ram));
   controls c = decode(old->seq.rgm);
+  iskra_level take = iskra_p4_condition(old->regs, old->seq.rgm);
+  next.sampled = false;
   unsigned known = old->seq.rgm_valid ? ISKRA_P3_105 | ISKRA_P3_227 | ISKRA_P3_231 : 0;
   if (!iskra_half_cycle(&next.timer, iskra_period_pins(&old->timer, c.pins, known)))
     return ISKRA_NEED_PERIOD;
@@ -114,6 +130,12 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
     events = ISKRA_EV_CAPTURE;
   } else if (old->seq.rgm_valid) {
     if (f0 && (lines & 1)) {
+      if (!c.pv && !c.ret && !c.branch && !c.condition && !c.literal &&
+          !c.pk && !c.tab) {
+        if (m->profile.strict_data) return ISKRA_NEED_BUS;
+        /* Unmodeled writes must not leave a stale known flag. */
+        next.regs = (iskra_registers){0};
+      }
       events |= ISKRA_EV_COUNT;
       next.request = false;
     }
@@ -123,6 +145,9 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
     if (fc && (lines & 2)) {
       if (c.carry_page) events |= ISKRA_EV_USP;
     }
+    /* P4 D27, gated by f0 at P6 D31. I.t2 on TAB and PK
+     * needs the M2 source before the continuation read. */
+    if ((c.pk || c.tab) && f0 && (lines & 2)) return ISKRA_NEED_M2;
     if (c.ret) {
       if (f0 && (lines & 2)) events |= ISKRA_EV_LOAD;
       if ((lines & 4) && !old->timer.q1 && !old->timer.q2)
@@ -132,15 +157,34 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
         events |= ISKRA_EV_DOWN;
     }
     if (lines & 16) {
-      if (c.condition) return ISKRA_NEED_CONDITION;
-      if (!c.pv && !c.memory && !c.literal) return ISKRA_NEED_DATAPATH;
-      if (f0) {
+      if (c.condition && take == ISKRA_X) return ISKRA_NEED_CONDITION;
+      if (!c.pv && !c.memory && !c.literal && !c.branch && !c.condition && !c.indirect)
+        return ISKRA_NEED_DATAPATH;
+      if (f0 && !c.indirect) {
         events |= ISKRA_EV_OPERAND;
-        if (c.pv) events |= ISKRA_EV_LOAD;
+        if (c.pv || take == ISKRA_HIGH) events |= ISKRA_EV_LOAD;
+        if (c.literal) {
+          /* P6 select 2. In the control experiment P11 and P2 pass the
+           * raw ROM pins. The P5 mux enables are not yet established. */
+          if (m->profile.strict_data) return ISKRA_NEED_BUS;
+          unsigned pins = ISKRA_MINUS_N | ISKRA_PLUS_N | ISKRA_DC_N |
+                          ISKRA_V_N | ISKRA_AND_N;
+          static const unsigned low[] = {ISKRA_DC_N, ISKRA_AND_N, ISKRA_V_N, ISKRA_PLUS_N};
+          pins &= ~low[old->seq.rgm & 3];
+          iskra_sources buses = {.m3 = {(uint8_t)~iskra_machine_observe(m).data, 255}};
+          next.route = iskra_route_bus(0x1ff, buses);
+          next.sample = iskra_p3(old->regs, pins, next.route.p3_select,
+                                 next.route.m1, (iskra_byte){0});
+          next.sampled = true;
+          iskra_p3_write(&next.regs, next.sample, true, false, false);
+          /* Diagnostic sample only. Do not feed speculative W latches
+           * into a subsequent branch without the P5 enables. */
+          next.regs.w1 = next.regs.w2 = ISKRA_X;
+        }
       }
     }
     if ((lines & 32) && c.pv && fc) events |= ISKRA_EV_PAGE;
-    if ((lines & 32) && (c.literal || c.memory) &&
+    if ((lines & 32) && (c.literal || c.memory || (c.condition && take == ISKRA_LOW)) &&
         !old->timer.q1 && !old->timer.q2)
       events |= ISKRA_EV_COUNT;
     if (old->timer.period == 1 && next.timer.period >= 2)
@@ -169,7 +213,7 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
   }
   next.events = events;
   ++next.edges;
-  m->state = next;
+  memcpy(&m->state, &next, offsetof(iskra_state, ram));
   return ISKRA_PROGRESS;
 }
 

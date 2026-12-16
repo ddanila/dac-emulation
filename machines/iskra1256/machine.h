@@ -1,7 +1,9 @@
 #ifndef ISKRA1256_MACHINE_H
 #define ISKRA1256_MACHINE_H
 
+#include "datapath.h"
 #include "keyboard.h"
+#include "memory.h"
 #include "sequencer.h"
 #include "timing.h"
 #include <stddef.h>
@@ -10,7 +12,8 @@
 typedef enum {
   ISKRA_PROGRESS, ISKRA_BUDGET, ISKRA_HELD_RESET, ISKRA_ROM_WAIT,
   ISKRA_NEED_CONDITION, ISKRA_NEED_DATAPATH,
-  ISKRA_NEED_PERIOD, ISKRA_NEED_ALU, ISKRA_NEED_STACK, ISKRA_NEED_MUX, ISKRA_BREAK
+  ISKRA_NEED_PERIOD, ISKRA_NEED_ALU, ISKRA_NEED_STACK, ISKRA_NEED_MUX,
+  ISKRA_BREAK, ISKRA_NEED_M2, ISKRA_NEED_BUS, ISKRA_MEMORY_WAIT
 } iskra_result;
 
 enum {
@@ -20,15 +23,23 @@ enum {
 };
 typedef struct {
   bool x1_30_low;
+  /* Stop at unmodeled data effects instead of tracing independent AP controls. */
+  bool strict_data;
 } iskra_profile;
 
 typedef struct {
   iskra_sequencer seq;
   iskra_timing timer;
   iskra_keyboard keyboard;
+  iskra_registers regs;
+  iskra_route route;
+  iskra_datapath sample;
+  bool sampled;
   uint64_t edges;
   uint16_t events;
   bool request, reset, ready;
+  iskra_memory_bus memory;
+  iskra_ram ram; /* Last so a CPU half-cycle need not copy the array. */
 } iskra_state;
 
 typedef struct {

@@ -454,6 +454,6 @@ test: test-iskra-machine
 test-iskra-machine: build/iskra-machine-test
 	./build/iskra-machine-test
 
-build/iskra-machine-test: tests/integration/iskra_machine.c $(foreach part,ram alu machine keyboard timing sequencer p6 decode,machines/iskra1256/$(part).c machines/iskra1256/$(part).h)
+build/iskra-machine-test: tests/integration/iskra_machine.c $(foreach part,memory datapath ram alu machine keyboard timing sequencer p6 decode,machines/iskra1256/$(part).c machines/iskra1256/$(part).h)
 	mkdir -p build
 	$(CC) $(CFLAGS) -I. $(filter %.c,$^) -o $@
