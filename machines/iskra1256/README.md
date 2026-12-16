@@ -80,11 +80,21 @@ bit. A known flag can drive a conditional transfer. The first TAB/PK
 load stops until its M2 source is established. Source selection assumes idle
 external devices and no correction or asynchronous flag overrides.
 
-For 24/25 the model loads the raw low address counter from M1.
-With `strict_data` it stops at that boundary, before the memory exchange.
-The default profile projects independent AP controls past missing effects,
-invalidates affected registers and reports a candidate access strobe.
-The strobe alone cannot modify RAM. Neither profile boots a complete machine.
+For 24/25 the model loads the raw low address counter from M1. The
+25 store term selects RgCM in II.t2 and loads RNO at II.t3 f0.
+With `strict_data` the next tick requires settled address and lane
+inputs. The default profile can project AP past an unresolved access,
+invalidating affected read state. Neither profile boots a complete machine.
+
+Fixtures may supply `amp_high_n` (complemented high address byte),
+`wide_n` (low for a word) and `upper_n` (low for upper byte).
+These logical boundary inputs default to unknown. Only local word
+addresses 0–2047 are accepted. CALL freezes the transaction. ANSWER
+waits for `memory_ready` and commits once. RELEASE samples read pins
+into RNO and, for words, RSO. Strict mode then stops at NEED_READ_PATH
+until the register consumer is established. Service ticks suspend the
+CPU timer and model ordering only. Reset cancels calls and leaves
+fixture inputs intact. Power removes fixture inputs and sets ready.
 
 The datapath API takes raw electrical levels. The bus route accepts
 settled source commands. Register writes and the f0 flag sample can be
@@ -94,5 +104,4 @@ takes logical data after
 local selection, in 16-bit word coordinates. Begin holds a request,
 answer commits it once and release ends the exchange. Byte transfers
 use the low eight bus bits even for the upper half of the addressed word.
-The caller supplies memory strobes until the processor address and timing
-circuits are resolved.
+The standalone bus API also accepts externally driven requests.

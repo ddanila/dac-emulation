@@ -14,14 +14,15 @@ typedef enum {
   ISKRA_NEED_CONDITION, ISKRA_NEED_DATAPATH,
   ISKRA_NEED_PERIOD, ISKRA_NEED_ALU, ISKRA_NEED_STACK, ISKRA_NEED_MUX,
   ISKRA_BREAK, ISKRA_NEED_M2, ISKRA_NEED_BUS, ISKRA_MEMORY_WAIT,
-  ISKRA_NEED_MEMORY_CONTROL
+  ISKRA_NEED_MEMORY_CONTROL, ISKRA_NEED_READ_PATH
 } iskra_result;
 
 enum {
   ISKRA_EV_CAPTURE = 1, ISKRA_EV_COUNT = 2, ISKRA_EV_OPERAND = 4,
   ISKRA_EV_LOAD = 8, ISKRA_EV_PAGE = 16, ISKRA_EV_STACK = 32,
   ISKRA_EV_UP = 64, ISKRA_EV_DOWN = 128, ISKRA_EV_USP = 256, ISKRA_EV_WRITE = 512,
-  ISKRA_EV_AO = 1024, ISKRA_EV_ACCESS_SET = 2048
+  ISKRA_EV_AO = 1024, ISKRA_EV_ACCESS_SET = 2048,
+  ISKRA_EV_CALL = 4096, ISKRA_EV_ANSWER = 8192, ISKRA_EV_RELEASE = 16384
 };
 typedef struct {
   bool x1_30_low;
@@ -42,6 +43,11 @@ typedef struct {
   uint64_t edges;
   uint16_t events, commands_n;
   bool request, reset, ready;
+  /* Unresolved P2 inputs. A fixture may supply settled raw levels.
+   * X lanes or nonlocal addresses never authorize a RAM cycle. */
+  iskra_byte amp_high_n;
+  iskra_level upper_n, wide_n;
+  bool memory_ready, cpu_call, read_unrouted;
   iskra_memory_bus memory;
   iskra_ram ram; /* Last so a CPU half-cycle need not copy the array. */
 } iskra_state;

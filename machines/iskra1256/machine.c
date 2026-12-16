@@ -6,6 +6,7 @@ static void entry(iskra_machine *m, bool key) {
   m->state.seq.usp_valid = true; /* P6 D31.2 clear */
   m->state.timer = (iskra_timing){0};
   m->state.events = 0;
+  m->state.cpu_call = m->state.read_unrouted = false;
   m->state.memory = (iskra_memory_bus){0};
   m->state.regs = (iskra_registers){0};
   m->state.route = (iskra_route){0};
@@ -19,7 +20,7 @@ static void entry(iskra_machine *m, bool key) {
 }
 
 void iskra_machine_power(iskra_machine *m) {
-  m->state = (iskra_state){.ready = true};
+  m->state = (iskra_state){.ready = true, .memory_ready = true};
   entry(m, false);
 }
 
@@ -60,6 +61,8 @@ iskra_state iskra_machine_save(const iskra_machine *m) { return m->state; }
 
 bool iskra_machine_load(iskra_machine *m, const iskra_state *s) {
   if (!s || s->commands_n > 0x1ff || (s->memory.answered && !s->memory.pending) ||
+      (s->cpu_call && (!s->memory.pending || s->reset || s->read_unrouted)) ||
+      (unsigned)s->wide_n > ISKRA_HIGH || (unsigned)s->upper_n > ISKRA_HIGH ||
       (s->memory.pending && s->memory.request.address >= 2048) ||
       s->regs.w0 > ISKRA_HIGH || s->regs.w1 > ISKRA_HIGH || s->regs.w2 > ISKRA_HIGH ||
       s->seq.x1_30_low != m->profile.x1_30_low || s->seq.sp >= 16 ||
@@ -71,7 +74,7 @@ bool iskra_machine_load(iskra_machine *m, const iskra_state *s) {
 }
 
 typedef struct {
-  bool pv, ret, pk, tab, branch, indirect, carry_page, memory, literal, condition, arithmetic;
+  bool pv, ret, pk, tab, branch, indirect, carry_page, memory, store, literal, condition, arithmetic;
   unsigned pins;
 } controls;
 
@@ -86,6 +89,7 @@ static controls decode(uint8_t byte) {
     .indirect = d.p5_d2 & 0x8080,
     .carry_page = d.p4_d3 & (1u << 10),
     .memory = d.p4_d1 & 0x30,
+    .store = d.p4_d1 & 0x20,
     .literal = d.p4_d1 & 0xf,
     .condition = d.p4_d1 & 0x7000,
     .arithmetic = d.p4_d3 & ((1u << 5) | (1u << 6)) /* X9:24,29 */
@@ -122,14 +126,64 @@ static void sample_literal(iskra_state *s) {
   s->sampled = true;
 }
 
+/* A held CPU call suspends the sequencer. Service edges describe ordering,
+ * not a measured P1 latency. Resolve the address only once per call. */
+static bool start_call(iskra_state *s, bool store) {
+  if (s->ao_n.known != 255 || s->amp_high_n.known != 255 ||
+      !s->wide_n || (s->wide_n == ISKRA_HIGH && !s->upper_n)) return false;
+  iskra_word raw = iskra_p2_output(s->p2);
+  iskra_memory_request request = {
+    .address = 0xffff ^ ((s->amp_high_n.value << 8) | s->ao_n.value),
+    .write = store, .wide = s->wide_n == ISKRA_LOW, .upper = s->upper_n == ISKRA_LOW,
+    .data = {~raw.data & raw.known, raw.known}
+  };
+  if (!iskra_memory_begin(&s->memory, request)) return false;
+  s->cpu_call = true;
+  s->events = ISKRA_EV_CALL;
+  ++s->edges;
+  return true;
+}
+
+static iskra_result service_call(iskra_state *s) {
+  iskra_memory_bus *bus = &s->memory;
+  if (!bus->answered) {
+    if (!s->memory_ready) return ISKRA_MEMORY_WAIT;
+    if (!iskra_memory_answer(bus, &s->ram)) return ISKRA_NEED_MEMORY_CONTROL;
+    s->events = ISKRA_EV_ANSWER;
+  } else {
+    if (!bus->request.write) {
+      iskra_word mp = {~bus->response.data & bus->response.known, bus->response.known};
+      iskra_p2_load(&s->p2, ISKRA_FROM_MP, bus->request.wide ? ISKRA_FROM_MP : ISKRA_KEEP,
+                    (iskra_byte){0}, mp);
+      s->read_unrouted = true;
+    }
+    iskra_memory_release(bus);
+    s->cpu_call = false;
+    s->events = ISKRA_EV_RELEASE;
+  }
+  ++s->edges;
+  return ISKRA_PROGRESS;
+}
+
 iskra_result iskra_machine_tick(iskra_machine *m) {
   const iskra_state *old = &m->state;
   if (old->reset) return ISKRA_HELD_RESET;
+  if (old->cpu_call) return service_call(&m->state);
+  if (old->read_unrouted && m->profile.strict_data) return ISKRA_NEED_READ_PATH;
   if (old->request && !old->ready) return ISKRA_ROM_WAIT;
   if (old->memory.pending) return ISKRA_MEMORY_WAIT;
   iskra_state next;
   memcpy(&next, old, offsetof(iskra_state, ram));
   controls c = decode(old->seq.rgm);
+  if (old->events & ISKRA_EV_ACCESS_SET) {
+    if (start_call(&m->state, c.store)) return ISKRA_PROGRESS;
+    if (m->profile.strict_data) return ISKRA_NEED_MEMORY_CONTROL;
+    if (!c.store) next.p2 = (iskra_p2_registers){0};
+  }
+  if (old->read_unrouted || ((old->events & ISKRA_EV_ACCESS_SET) && !c.store)) {
+    next.regs = (iskra_registers){0};
+    next.read_unrouted = false;
+  }
   iskra_level take = iskra_p4_condition(old->regs, old->seq.rgm);
   next.sampled = false;
   unsigned known = old->seq.rgm_valid ? ISKRA_P3_105 | ISKRA_P3_227 | ISKRA_P3_231 : 0;
@@ -143,8 +197,11 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
   unsigned events = 0;
   iskra_sources buses = {.rno = old->p2.rno, .rso = old->p2.rso};
   /* P3 D25/D26 retain the source through the following phase. */
-  if (old->timer.clk && old->timer.q2 && !old->timer.q1 && old->seq.rgm_valid)
-    next.commands_n = iskra_direct_commands(c.pk, c.tab, iskra_timing_lines(&old->timer));
+  if (old->timer.clk && old->timer.q2 && !old->timer.q1 && old->seq.rgm_valid) {
+    unsigned previous = iskra_timing_lines(&old->timer);
+    next.commands_n = iskra_direct_commands(c.pk, c.tab, previous);
+    if (c.store && (previous & 32)) next.commands_n &= ~ISKRA_RGCM_N;
+  }
   if (old->sampled && fc && c.literal && (lines & 16)) {
     /* P4 D26/D29 and D18.3 release together at the end of f0. */
     iskra_p3_write(&next.regs, old->sample, true, true, old->seq.rgm != 0x23);
@@ -204,15 +261,19 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
           }
         }
       }
-      if (c.memory && fc) {
-        if (m->profile.strict_data) return ISKRA_NEED_MEMORY_CONTROL;
-        next.regs = (iskra_registers){0};
-        next.p2 = (iskra_p2_registers){0};
-      }
     }
-    /* P5 D7 -> D23.3 -> D24.1. Projection of the group Ya term
-     * only. This strobe does not imply a P3 D5 reply or a RAM write. */
-    if (c.memory && (lines & 64) && f0) events |= ISKRA_EV_ACCESS_SET;
+    if (c.memory && (lines & 64) && f0) {
+      /* P4 D34 selects RgCM in II.t2. At access, D4 samples the
+       * high P3 mux select. P6 source zero passes M2 to M3. */
+      unsigned mux = iskra_route_bus(old->commands_n, buses).p3_select;
+      if (mux != (c.store ? 2u : 0u)) return ISKRA_NEED_M2;
+      if (mux == 2) {
+        buses.m3 = old->regs.rgcm;
+        next.route = iskra_route_bus(old->commands_n, buses);
+        iskra_p2_load(&next.p2, ISKRA_FROM_M4, ISKRA_KEEP, next.route.m4, (iskra_word){0});
+      }
+      events |= ISKRA_EV_ACCESS_SET;
+    }
     if ((lines & 32) && c.pv && fc) events |= ISKRA_EV_PAGE;
     if ((lines & 32) && (c.literal || c.memory || (c.condition && take == ISKRA_LOW)) &&
         !old->timer.q1 && !old->timer.q2)
