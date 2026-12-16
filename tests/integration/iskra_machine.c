@@ -192,6 +192,54 @@ static void short_address_test(iskra_machine *m) {
   assert(p.upper_n==ISKRA_X && p.amp_n.known==127 && p.amp_n.data==127);
 }
 
+static void electrical_test(void) {
+  /* Pulls cannot override known or unknown enabled drivers. */
+  iskra_word p=iskra_resolve_pins((iskra_word){0x03,0x05},0x07,0x2e,0x30);
+  assert(p.known==0x1d && p.data==9);
+  static uint8_t image[ISKRA_ROM_SIZE]={0xf0,0x58};
+  iskra_machine trial,plain;
+  iskra_profile profile={.strict_data=true};
+  assert(iskra_machine_init(&plain,image,sizeof image,profile));
+  assert(iskra_machine_run(&plain,20,ISKRA_ROM_SIZE)==ISKRA_NEED_SHORT_ACCESS);
+  iskra_memory_controls pins=iskra_machine_memory_controls(&plain.state);
+  assert(!pins.eligible && pins.resolved_n.known==(ISKRA_P2_PULLS|15));
+  profile.experiment=(iskra_experiment){.local_cpu_byte=true,.released_high=true,
+                                      .select5={240,240},.read=ISKRA_READ_PLUS};
+  assert(iskra_machine_init(&trial,image,sizeof image,profile));
+  assert(iskra_machine_run(&trial,10,ISKRA_ROM_SIZE)==ISKRA_BUDGET);
+  assert(iskra_machine_memory_controls(&trial.state).eligible);
+  iskra_state ready=iskra_machine_save(&trial);
+  assert(!iskra_machine_load(&plain,&ready));
+  trial.state.upper_n=ISKRA_HIGH;
+  assert(!iskra_machine_memory_controls(&trial.state).eligible);
+  assert(iskra_machine_tick(&trial)==ISKRA_NEED_SHORT_ACCESS);
+  assert(iskra_machine_load(&trial,&ready));
+  assert(iskra_machine_tick(&trial)==ISKRA_PROGRESS);
+  assert(trial.state.memory.request.address==4 && !trial.state.memory.request.upper);
+  assert(iskra_machine_run(&trial,3,ISKRA_ROM_SIZE)==ISKRA_BUDGET);
+  iskra_state released=iskra_machine_save(&trial);
+  for (int repeat=0;repeat<2;++repeat) {
+    assert(iskra_machine_load(&trial,&released));
+    assert(iskra_machine_tick(&trial)==ISKRA_PROGRESS && trial.state.events==ISKRA_EV_READ_ACC);
+    assert(!trial.state.regs.rgcm.known && !trial.state.read_unrouted);
+    assert(iskra_machine_tick(&trial)==ISKRA_PROGRESS && trial.state.events!=ISKRA_EV_READ_ACC);
+  }
+  profile.experiment.select5.known=255;
+  assert(!iskra_machine_init(&trial,image,sizeof image,profile));
+  image[0]=0x21; image[1]=0; image[2]=0x3f; image[3]=0x25; image[4]=0x45;
+  profile.experiment=(iskra_experiment){.local_cpu_byte=true};
+  assert(iskra_machine_init(&trial,image,sizeof image,profile));
+  trial.state.memory_ready=false;
+  assert(iskra_machine_run(&trial,80,ISKRA_ROM_SIZE)==ISKRA_MEMORY_WAIT);
+  iskra_machine_reset(&trial,true);
+  assert(!trial.state.memory.pending && trial.state.p2.rno.known==255 &&
+         trial.state.p2.rso.known==255);
+  iskra_machine_reset(&trial,false);
+  assert(trial.state.p2.rso.value==255 && trial.state.p2.rno.value==255);
+  iskra_machine_power(&trial);
+  assert(!trial.state.p2.rso.known && !trial.state.p2.rno.known);
+}
+
 static void control_test(iskra_machine *m) {
   for (int branch=0x2c; branch<=0x2f; ++branch) {
     for (int high=0; high<=1; ++high) {
@@ -289,6 +337,7 @@ int main(void) {
   iskra_profile p = {0};
   assert(!iskra_machine_init(&m, rom, sizeof rom - 1, p));
   assert(iskra_machine_init(&m, rom, sizeof rom, p));
+  electrical_test();
   datapath_test();
   memory_test(&m);
   cpu_memory_test(&m);

@@ -46,6 +46,13 @@ iskra_byte iskra_p2_address_latch(iskra_byte previous, iskra_byte ao_n,
   return (iskra_byte){data & mask, mask};
 }
 
+iskra_word iskra_resolve_pins(iskra_word source, uint16_t drive,
+                              uint16_t pull_up, uint16_t pull_down) {
+  unsigned weak = (pull_up ^ pull_down) & ~drive;
+  unsigned active = source.known & drive;
+  return (iskra_word){(source.data & active) | (weak & pull_up), active | weak};
+}
+
 static unsigned reverse_lane_bits(unsigned x) {
   x = ((x & 0x5555) << 1) | ((x >> 1) & 0x5555);
   x = ((x & 0x3333) << 2) | ((x >> 2) & 0x3333);

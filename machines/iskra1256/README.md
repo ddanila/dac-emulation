@@ -68,7 +68,7 @@ control network or establish a firmware instruction boundary.
 ## Continuous control and data probes
 
 Run `make test-iskra-machine`. The bounded machine model takes the same
-logical reader image. A tick either commits one half cycle or returns a
+logical reader image. A tick commits a CPU half cycle or service step, or returns a
 stop reason with the state unchanged. Breakpoints apply before latch
 capture. CPU state, the keyboard, outstanding local memory request and
 the two RAM banks are included in in-process checkpoints. Reset cancels
@@ -88,7 +88,19 @@ controls remain unresolved. No address fixture can authorize this call.
 The candidate 37/3F path selects RgCM in I.t1 and captures M4 into
 RSO in I.t2. `iskra_machine_memory_controls` reports drive and known
 masks separately during access. The RSO port is disabled for F0..F7
-and enabled at II.t1 for 24/25. Released pins remain unresolved.
+and enabled at II.t1 for 24/25. The resolved mask also includes modeled
+bias on released pins. Driven unknowns remain unknown.
+
+An all-zero `iskra_profile.experiment` leaves the unverified controls
+open. For diagnostics, `local_cpu_byte` assumes CPU byte exchanges on
+the low data port and applies D5 direction sampling to short accesses.
+It excludes external width and address overrides. `select5` supplies
+raw levels and a known mask only for bits 4–7 on П6. `released_high`
+tests pull-ups on the remaining released RSO pins. The optional
+`read` trial clocks an idle or plus result from RNO through the ALU
+once after release. Its event is ISKRA_EV_READ_ACC. Checkpoints
+cannot cross these configurations. These options require physical
+confirmation before use in a reference configuration.
 
 For 24/25 the model loads the raw low address counter from M1. The
 25 store term selects RgCM in II.t2 and loads RNO at II.t3 f0.
@@ -100,7 +112,8 @@ The direct byte experiment uses `iskra_p2_direct_address` with AO
 and RSO raw levels. AO bit zero selects the lane. The other seven bits
 and RSO form the 15-bit word address. An explicit `wide_n=ISKRA_HIGH`
 with unknown override pins enables this experiment. Missing address
-bits stop the call. Reset clears RSO knowledge.
+bits stop the call. Power clears RSO
+knowledge. Key Reset holds the П2 cells in the absence of write pulses.
 
 Legacy fixtures may supply `amp_high_n` (complemented high word address byte),
 `wide_n` (low for a word) and `upper_n` (low for upper byte).

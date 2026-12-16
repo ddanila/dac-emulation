@@ -20,8 +20,15 @@ iskra_address_pins iskra_p2_direct_address(iskra_byte ao_n, iskra_byte rso_n);
  * for ML/ST and bits 1..15 for AMP1..15, independent of data validity. */
 iskra_byte iskra_p2_address_latch(iskra_byte previous, iskra_byte ao_n,
                                   bool arithmetic, bool tgr_n);
+/* ML/ST at bit 0, AMP1..15 at bits 1..15. An enabled unknown
+ * driver stays unknown even if there is a resistor on that line. */
+iskra_word iskra_resolve_pins(iskra_word source, uint16_t drive,
+                              uint16_t pull_up, uint16_t pull_down);
+enum { ISKRA_P2_PULLS = 0x9e00 }; /* AMP9..12,15 on 3.055.147 */
 typedef struct {
   iskra_address_pins address;
+  iskra_word resolved_n;
+  bool eligible; /* local byte transaction with complete controls */
   uint16_t drive;
   iskra_level write, wide_n;
   bool access, call, answer;

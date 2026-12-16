@@ -23,16 +23,28 @@ enum {
   ISKRA_EV_UP = 64, ISKRA_EV_DOWN = 128, ISKRA_EV_USP = 256, ISKRA_EV_WRITE = 512,
   ISKRA_EV_AO = 1024, ISKRA_EV_ACCESS_SET = 2048,
   ISKRA_EV_CALL = 4096, ISKRA_EV_ANSWER = 8192, ISKRA_EV_RELEASE = 16384,
-  ISKRA_EV_RSO = 32768, ISKRA_EV_DROP_CALL = 65536
+  ISKRA_EV_RSO = 32768, ISKRA_EV_DROP_CALL = 65536, ISKRA_EV_READ_ACC = 131072,
+  ISKRA_EV_K_BUS = 262144
 };
+/* Unverified board options. All zero preserves the evidence-only run. */
+typedef enum { ISKRA_READ_STOP, ISKRA_READ_IDLE, ISKRA_READ_PLUS } iskra_read_trial;
+typedef struct {
+  bool local_cpu_byte; /* P2 low bus only, no DMA */
+  bool released_high; /* extend confirmed P2 pulls to all RSO pins */
+  iskra_byte select5; /* raw D5..8 pin 14 levels, bits 4..7 */
+  iskra_read_trial read;
+} iskra_experiment;
+
 typedef struct {
   bool x1_30_low;
   /* Stop at unmodeled data effects instead of tracing independent AP controls. */
   bool strict_data;
+  iskra_experiment experiment;
 } iskra_profile;
 
 typedef struct {
   iskra_sequencer seq;
+  iskra_experiment experiment;
   iskra_timing timer;
   iskra_keyboard keyboard;
   iskra_registers regs;
@@ -47,7 +59,7 @@ typedef struct {
   uint32_t events;
   uint16_t commands_n;
   bool request, reset, ready;
-  /* Width remains external. Supplying only byte width derives the word
+  /* Diagnostic overrides. Supplying only byte width derives the word
    * and lane from AO and RSO. amp_high_n or upper_n selects the legacy
    * fixture with explicit word-coordinate pins instead. */
   iskra_byte amp_high_n;
@@ -69,7 +81,7 @@ void iskra_machine_power(iskra_machine *m);
 void iskra_machine_reset(iskra_machine *m, bool down);
 bool iskra_machine_contact(iskra_machine *m, unsigned sw, bool down);
 iskra_bus iskra_machine_observe(const iskra_machine *m);
-/* Access window only. Disabled outputs have no known bits. */
+/* Raw port data and electrically resolved pins during an access. */
 iskra_memory_controls iskra_machine_memory_controls(const iskra_state *s);
 iskra_result iskra_machine_tick(iskra_machine *m);
 /* Stop before capturing at break_at. Use ISKRA_ROM_SIZE for no breakpoint. */
