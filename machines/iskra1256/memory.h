@@ -16,6 +16,17 @@ iskra_word iskra_p2_output(iskra_p2_registers regs);
 typedef struct { iskra_word amp_n; iskra_level upper_n; } iskra_address_pins;
 iskra_address_pins iskra_p2_direct_address(iskra_byte ao_n, iskra_byte rso_n);
 
+/* Settled P2 D25..28 write ports. The access drive mask uses bit 0
+ * for ML/ST and bits 1..15 for AMP1..15, independent of data validity. */
+iskra_byte iskra_p2_address_latch(iskra_byte previous, iskra_byte ao_n,
+                                  bool arithmetic, bool tgr_n);
+typedef struct {
+  iskra_address_pins address;
+  uint16_t drive;
+  iskra_level write, wide_n;
+  bool access, call, answer;
+} iskra_memory_controls;
+
 /* Logical local word coordinates, after P2 selection. Byte operations
  * always use bits 0..7 of the bus, including upper-byte accesses. */
 typedef struct {

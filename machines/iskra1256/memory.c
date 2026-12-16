@@ -32,6 +32,20 @@ iskra_address_pins iskra_p2_direct_address(iskra_byte ao_n, iskra_byte rso_n) {
   };
 }
 
+iskra_byte iskra_p2_address_latch(iskra_byte previous, iskra_byte ao_n,
+                                  bool arithmetic, bool tgr_n) {
+  unsigned data = ao_n.value, mask = ao_n.known;
+  if (arithmetic && tgr_n) {
+    /* D29.1 selects port 2. AO7 is also inverted into AMP4. */
+    data = (data >> 4) | ((~data & 128) >> 3) | 0xe0;
+    mask = (mask >> 4) | ((mask & 128) >> 3) | 0xe0;
+  } else if (arithmetic) {
+    data = (data & 15) | (previous.value & 240);
+    mask = (mask & 15) | (previous.known & 240);
+  }
+  return (iskra_byte){data & mask, mask};
+}
+
 static unsigned reverse_lane_bits(unsigned x) {
   x = ((x & 0x5555) << 1) | ((x >> 1) & 0x5555);
   x = ((x & 0x3333) << 2) | ((x >> 2) & 0x3333);

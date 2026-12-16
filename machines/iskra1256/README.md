@@ -85,6 +85,11 @@ I.t2 f0. Strict execution stops at the I.t3 access pulse with
 `ISKRA_NEED_SHORT_ACCESS`. The open upper mux inputs and access
 controls remain unresolved. No address fixture can authorize this call.
 
+The candidate 37/3F path selects RgCM in I.t1 and captures M4 into
+RSO in I.t2. `iskra_machine_memory_controls` reports drive and known
+masks separately during access. The RSO port is disabled for F0..F7
+and enabled at II.t1 for 24/25. Released pins remain unresolved.
+
 For 24/25 the model loads the raw low address counter from M1. The
 25 store term selects RgCM in II.t2 and loads RNO at II.t3 f0.
 With `strict_data` the next tick requires settled address and lane
@@ -102,8 +107,9 @@ Legacy fixtures may supply `amp_high_n` (complemented high word address byte),
 Supplying any known override address bit or lane selects this fixture
 and requires a complete word address. Inputs default to unknown. Only local word
 addresses 0–2047 are accepted. CALL freezes the transaction. ANSWER
-waits for `memory_ready` and commits once. RELEASE samples read pins
-into RNO and, for words, RSO. Strict mode then stops at NEED_READ_PATH
+waits for `memory_ready` and commits once. DROP_CALL samples read pins
+into RNO and, for words, RSO while the reply is still asserted.
+RELEASE removes the reply. Strict mode then stops at NEED_READ_PATH
 until the register consumer is established. Service ticks suspend the
 CPU timer and model ordering only. Reset cancels calls and leaves
 external pins intact. Power removes fixture inputs and sets ready.

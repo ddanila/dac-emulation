@@ -102,6 +102,14 @@ static void cpu_memory_test(iskra_machine *m) {
       iskra_state answered=iskra_machine_save(m);
       for (int replay=0; replay<2; ++replay) {
         assert(iskra_machine_load(m,&answered));
+        assert(iskra_machine_tick(m)==ISKRA_PROGRESS && s->events==ISKRA_EV_DROP_CALL);
+        assert(s->call_withdrawn && s->memory.answered);
+        iskra_state dropped=iskra_machine_save(m);
+        dropped.memory.answered=false;
+        assert(!iskra_machine_load(m,&dropped));
+        dropped.memory.answered=true;
+        iskra_machine_reset(m,true);
+        assert(!s->call_withdrawn && iskra_machine_load(m,&dropped));
         assert(iskra_machine_tick(m)==ISKRA_PROGRESS && s->events==ISKRA_EV_RELEASE);
         s->p2=(iskra_p2_registers){0};
         assert(iskra_machine_run(m,40,ISKRA_ROM_SIZE)==ISKRA_NEED_READ_PATH);
@@ -111,6 +119,34 @@ static void cpu_memory_test(iskra_machine *m) {
       }
     }
   }
+}
+
+static void rso_test(iskra_machine *m) {
+  m->profile.strict_data=true;
+  rom[0]=0x21; rom[1]=0; rom[2]=0x23;
+  rom[5]=0x25; rom[6]=0x45; rom[7]=0x24; rom[8]=0x45;
+  for (unsigned i=0; i<256; ++i) {
+    rom[3]=i;
+    rom[4]=i&1 ? 0x37 : 0x3f;
+    iskra_machine_power(m);
+    iskra_state *s=&m->state;
+    assert(iskra_machine_run(m,100,ISKRA_ROM_SIZE)==ISKRA_NEED_MEMORY_CONTROL);
+    iskra_memory_controls p=iskra_machine_memory_controls(s);
+    assert(p.access && !p.call && !p.answer && p.write==ISKRA_HIGH && !p.wide_n);
+    assert(p.drive==65535 && p.address.amp_n.known==32767 && p.address.upper_n==ISKRA_LOW);
+    assert(s->p2.rso.known==255 && s->p2.rso.value==255-i);
+    s->wide_n=ISKRA_HIGH;
+    if (i>=16) {
+      assert(iskra_machine_tick(m)==ISKRA_NEED_MEMORY_CONTROL);
+      continue;
+    }
+    assert(iskra_machine_tick(m)==ISKRA_PROGRESS && s->memory.request.address==128*i+34);
+    assert(iskra_machine_memory_controls(s).call);
+    s->p2.rno=(iskra_byte){0};
+    assert(iskra_machine_run(m,40,ISKRA_ROM_SIZE)==ISKRA_NEED_READ_PATH);
+    assert(s->p2.rno.known==255 && s->p2.rno.value==255-i);
+  }
+  rom[2]=rom[3]=rom[4]=rom[5]=rom[6]=rom[7]=rom[8]=0;
 }
 
 static void short_address_test(iskra_machine *m) {
@@ -124,6 +160,9 @@ static void short_address_test(iskra_machine *m) {
     assert(m->state.events==ISKRA_EV_AO && m->state.ao_n.known==15);
     assert(m->state.ao_n.value==(7-i));
     assert(iskra_machine_run(m,12,ISKRA_ROM_SIZE)==ISKRA_NEED_SHORT_ACCESS);
+    iskra_memory_controls p=iskra_machine_memory_controls(&m->state);
+    assert(p.access && !p.write && !p.wide_n && p.drive==255 && p.address.amp_n.known==7);
+    assert(m->state.rso_enable==ISKRA_LOW);
     assert(m->state.events==ISKRA_EV_ACCESS_SET && !m->state.memory.pending);
     assert(iskra_machine_tick(m)==ISKRA_NEED_SHORT_ACCESS && m->state.edges==10);
   }
@@ -253,6 +292,7 @@ int main(void) {
   datapath_test();
   memory_test(&m);
   cpu_memory_test(&m);
+  rso_test(&m);
   short_address_test(&m);
   control_test(&m);
   assert(iskra_machine_run(&m, 1, 0) == ISKRA_BREAK);

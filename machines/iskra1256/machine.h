@@ -22,7 +22,8 @@ enum {
   ISKRA_EV_LOAD = 8, ISKRA_EV_PAGE = 16, ISKRA_EV_STACK = 32,
   ISKRA_EV_UP = 64, ISKRA_EV_DOWN = 128, ISKRA_EV_USP = 256, ISKRA_EV_WRITE = 512,
   ISKRA_EV_AO = 1024, ISKRA_EV_ACCESS_SET = 2048,
-  ISKRA_EV_CALL = 4096, ISKRA_EV_ANSWER = 8192, ISKRA_EV_RELEASE = 16384
+  ISKRA_EV_CALL = 4096, ISKRA_EV_ANSWER = 8192, ISKRA_EV_RELEASE = 16384,
+  ISKRA_EV_RSO = 32768, ISKRA_EV_DROP_CALL = 65536
 };
 typedef struct {
   bool x1_30_low;
@@ -38,17 +39,20 @@ typedef struct {
   iskra_route route;
   iskra_p2_registers p2;
   iskra_byte ao_n; /* P2 D21/D22 parallel load, raw pin levels */
+  iskra_level rso_enable, tgr_n;
+  iskra_byte address_latch;
   iskra_datapath sample;
   bool sampled;
   uint64_t edges;
-  uint16_t events, commands_n;
+  uint32_t events;
+  uint16_t commands_n;
   bool request, reset, ready;
   /* Width remains external. Supplying only byte width derives the word
    * and lane from AO and RSO. amp_high_n or upper_n selects the legacy
    * fixture with explicit word-coordinate pins instead. */
   iskra_byte amp_high_n;
   iskra_level upper_n, wide_n;
-  bool memory_ready, cpu_call, read_unrouted;
+  bool memory_ready, cpu_call, call_withdrawn, read_unrouted;
   iskra_memory_bus memory;
   iskra_ram ram; /* Last so a CPU half-cycle need not copy the array. */
 } iskra_state;
@@ -65,6 +69,8 @@ void iskra_machine_power(iskra_machine *m);
 void iskra_machine_reset(iskra_machine *m, bool down);
 bool iskra_machine_contact(iskra_machine *m, unsigned sw, bool down);
 iskra_bus iskra_machine_observe(const iskra_machine *m);
+/* Access window only. Disabled outputs have no known bits. */
+iskra_memory_controls iskra_machine_memory_controls(const iskra_state *s);
 iskra_result iskra_machine_tick(iskra_machine *m);
 /* Stop before capturing at break_at. Use ISKRA_ROM_SIZE for no breakpoint. */
 iskra_result iskra_machine_run(iskra_machine *m, uint64_t budget, unsigned break_at);
