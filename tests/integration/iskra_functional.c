@@ -1,4 +1,5 @@
 #include "machines/iskra1256/functional.h"
+#include "machines/iskra1256/screen.h"
 #include <assert.h>
 
 static void guarded_reads(void) {
@@ -30,7 +31,30 @@ static void decimal_call(void) {
   assert(iskra_functional_step(&m)==ISKRA_F_STACK);
 }
 
+static void display(void) {
+  iskra_screen s;
+  iskra_screen_init(&s);
+  assert(s.width==64 && s.height==16 && !s.x && !s.y);
+  iskra_screen_write(&s, 14);
+  for (int i=0; i<256; ++i) iskra_screen_write(&s, 'A'+i/32);
+  assert(s.x==32 && s.y==7);
+  iskra_screen_write(&s, 10);
+  assert(s.cells[0][0]=='B' && s.cells[6][31]=='H' && s.cells[7][0]==' ');
+  iskra_screen_write(&s, 8);
+  iskra_screen_write(&s, 'X');
+  assert(s.cells[6][31]=='X' && s.y==6 && s.x==32);
+  iskra_screen_write(&s, 10);
+  iskra_screen_write(&s, 12);
+  iskra_screen_write(&s, 9);
+  assert(s.y==6 && s.x==1);
+  iskra_screen_write(&s, 3);
+  assert(!s.y && !s.x && s.cells[6][31]==' ' && s.width==32);
+  iskra_screen_write(&s, 15);
+  assert(s.width==64 && s.height==16);
+}
+
 int main(void) {
+  display();
   guarded_reads();
   decimal_call();
   return 0;
