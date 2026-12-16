@@ -430,3 +430,12 @@ test-iskra-p6: build/iskra-p6-test
 build/iskra-p6-test: tests/integration/iskra_p6.c machines/iskra1256/p6.c machines/iskra1256/p6.h
 	mkdir -p build
 	$(CC) $(CFLAGS) -I. $(filter %.c,$^) -o $@
+
+.PHONY: test-iskra-keyboard
+test: test-iskra-keyboard
+test-iskra-keyboard: build/iskra-keyboard-test
+	./build/iskra-keyboard-test
+
+build/iskra-keyboard-test: tests/integration/iskra_keyboard.c machines/iskra1256/keyboard.c machines/iskra1256/keyboard.h
+	mkdir -p build
+	$(CC) $(CFLAGS) -I. $(filter %.c,$^) -o $@
