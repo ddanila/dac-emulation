@@ -1,6 +1,13 @@
 #include "datapath.h"
 #include "alu.h"
 
+unsigned iskra_direct_commands(bool pk, bool tab, unsigned lines) {
+  unsigned active = 0;
+  if ((tab && (lines & 2)) || (pk && (lines & 16))) active |= ISKRA_RGCM_N;
+  if ((tab && (lines & 4)) || (pk && (lines & 16))) active |= ISKRA_RNO_N;
+  return 0x1ff ^ active;
+}
+
 iskra_route iskra_route_bus(unsigned commands_n, iskra_sources b) {
   unsigned active = ~commands_n;
   unsigned io = (active & ISKRA_IO_B_N) ? 3 :
@@ -50,8 +57,8 @@ iskra_datapath iskra_p3(iskra_registers r, unsigned pins, unsigned mux,
   bool minus_n = pins & ISKRA_MINUS_N, plus_n = pins & ISKRA_PLUS_N;
   unsigned code = (pins >> 2) & 7;
   bool enabled = !(pins & ISKRA_II_T1_N);
-  /* ID4 section 2 output 3, section 1 outputs 1 and 2. */
-  bool s0 = !plus_n || (enabled && (code == 6 || code == 3));
+  /* ID4 section 2 output 3, section 1 outputs 1 and 2. Q7 (pin 5) fans out to both NANDs. */
+  bool s0 = !plus_n || (enabled && (code == 6 || code == 5));
   bool s1 = !minus_n || (enabled && (code == 5 || code == 3));
   iskra_datapath d = {
     .select = (minus_n << 3) | (!s0 << 2) | (s1 << 1) | s0,

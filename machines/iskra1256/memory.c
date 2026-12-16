@@ -1,5 +1,26 @@
 #include "memory.h"
 
+static void latch(iskra_byte *lane, iskra_p2_source src, iskra_byte m4,
+                  iskra_word mp_n, unsigned shift) {
+  if (src == ISKRA_KEEP) return;
+  *lane = src == ISKRA_FROM_M4 ? m4 :
+          (iskra_byte){mp_n.data >> shift, mp_n.known >> shift};
+  lane->value &= lane->known;
+}
+
+bool iskra_p2_load(iskra_p2_registers *regs, iskra_p2_source low, iskra_p2_source high,
+                   iskra_byte m4, iskra_word mp_n) {
+  if ((unsigned)low > ISKRA_FROM_MP || (unsigned)high > ISKRA_FROM_MP) return false;
+  latch(&regs->rno, low, m4, mp_n, 0);
+  latch(&regs->rso, high, m4, mp_n, 8);
+  return true;
+}
+
+iskra_word iskra_p2_output(iskra_p2_registers regs) {
+  unsigned known = regs.rno.known | (regs.rso.known << 8);
+  return (iskra_word){(regs.rno.value | (regs.rso.value << 8)) & known, known};
+}
+
 static unsigned reverse_lane_bits(unsigned x) {
   x = ((x & 0x5555) << 1) | ((x >> 1) & 0x5555);
   x = ((x & 0x3333) << 2) | ((x >> 2) & 0x3333);

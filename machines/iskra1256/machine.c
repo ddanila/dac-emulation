@@ -9,8 +9,11 @@ static void entry(iskra_machine *m, bool key) {
   m->state.memory = (iskra_memory_bus){0};
   m->state.regs = (iskra_registers){0};
   m->state.route = (iskra_route){0};
+  m->state.p2 = (iskra_p2_registers){0};
+  m->state.ao_n = (iskra_byte){0};
   m->state.sample = (iskra_datapath){0};
   m->state.sampled = false;
+  m->state.commands_n = 0x1ff;
   m->state.request = !key;
   m->state.reset = key;
 }
@@ -56,7 +59,7 @@ iskra_bus iskra_machine_observe(const iskra_machine *m) {
 iskra_state iskra_machine_save(const iskra_machine *m) { return m->state; }
 
 bool iskra_machine_load(iskra_machine *m, const iskra_state *s) {
-  if (!s || (s->memory.answered && !s->memory.pending) ||
+  if (!s || s->commands_n > 0x1ff || (s->memory.answered && !s->memory.pending) ||
       (s->memory.pending && s->memory.request.address >= 2048) ||
       s->regs.w0 > ISKRA_HIGH || s->regs.w1 > ISKRA_HIGH || s->regs.w2 > ISKRA_HIGH ||
       s->seq.x1_30_low != m->profile.x1_30_low || s->seq.sp >= 16 ||
@@ -107,6 +110,18 @@ static bool capture_due(const iskra_state *s) {
          !s->timer.q1 && !s->timer.q2;
 }
 
+static void sample_literal(iskra_state *s) {
+  iskra_decode d = iskra_decode_byte(s->seq.rgm);
+  /* P5 D11/D8 at II.t1. P4 D28 inhibits plus for AVDC. */
+  unsigned pins = ISKRA_MINUS_N;
+  if (d.p4_d1 & 7) pins |= ISKRA_PLUS_N;
+  if (!(d.p5_d1 & 1)) pins |= ISKRA_DC_N;
+  if (!(d.p5_d1 & 2)) pins |= ISKRA_AND_N;
+  if (!(d.p5_d1 & 4)) pins |= ISKRA_V_N;
+  s->sample = iskra_p3(s->regs, pins, s->route.p3_select, s->route.m1, (iskra_byte){0});
+  s->sampled = true;
+}
+
 iskra_result iskra_machine_tick(iskra_machine *m) {
   const iskra_state *old = &m->state;
   if (old->reset) return ISKRA_HELD_RESET;
@@ -126,27 +141,41 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
   bool fc = next.timer.clk && next.timer.q2;
   bool t3 = lines && next.timer.phase == 2;
   unsigned events = 0;
+  iskra_sources buses = {.rno = old->p2.rno, .rso = old->p2.rso};
+  /* P3 D25/D26 retain the source through the following phase. */
+  if (old->timer.clk && old->timer.q2 && !old->timer.q1 && old->seq.rgm_valid)
+    next.commands_n = iskra_direct_commands(c.pk, c.tab, iskra_timing_lines(&old->timer));
+  if (old->sampled && fc && c.literal && (lines & 16)) {
+    /* P4 D26/D29 and D18.3 release together at the end of f0. */
+    iskra_p3_write(&next.regs, old->sample, true, true, old->seq.rgm != 0x23);
+    events |= ISKRA_EV_WRITE;
+  }
   if (capture_due(old)) {
     events = ISKRA_EV_CAPTURE;
   } else if (old->seq.rgm_valid) {
     if (f0 && (lines & 1)) {
       if (!c.pv && !c.ret && !c.branch && !c.condition && !c.literal &&
-          !c.pk && !c.tab) {
+          !c.pk && !c.tab && !c.memory) {
         if (m->profile.strict_data) return ISKRA_NEED_BUS;
         /* Unmodeled writes must not leave a stale known flag. */
         next.regs = (iskra_registers){0};
+        next.p2 = (iskra_p2_registers){0};
+        next.ao_n = (iskra_byte){0};
       }
       events |= ISKRA_EV_COUNT;
       next.request = false;
     }
+    /* P4 D33.2 clocks its grounded D when /I.t1 rises. D24's
+     * arithmetic preset terms are inactive in the literal subset. */
+    if (c.literal && !old->timer.period && !old->timer.phase && next.timer.phase == 1)
+      next.regs.w0 = ISKRA_LOW;
     if (c.pv && !old->timer.period && old->timer.phase == 0 && next.timer.phase == 1)
       events |= ISKRA_EV_UP;
     if (c.pv && fc && (lines & 6)) events |= ISKRA_EV_STACK;
     if (fc && (lines & 2)) {
       if (c.carry_page) events |= ISKRA_EV_USP;
     }
-    /* P4 D27, gated by f0 at P6 D31. I.t2 on TAB and PK
-     * needs the M2 source before the continuation read. */
+    /* The later P4 D24 terms do not establish an I.t2 source. */
     if ((c.pk || c.tab) && f0 && (lines & 2)) return ISKRA_NEED_M2;
     if (c.ret) {
       if (f0 && (lines & 2)) events |= ISKRA_EV_LOAD;
@@ -163,26 +192,27 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
       if (f0 && !c.indirect) {
         events |= ISKRA_EV_OPERAND;
         if (c.pv || take == ISKRA_HIGH) events |= ISKRA_EV_LOAD;
-        if (c.literal) {
-          /* P6 select 2. In the control experiment P11 and P2 pass the
-           * raw ROM pins. The P5 mux enables are not yet established. */
-          if (m->profile.strict_data) return ISKRA_NEED_BUS;
-          unsigned pins = ISKRA_MINUS_N | ISKRA_PLUS_N | ISKRA_DC_N |
-                          ISKRA_V_N | ISKRA_AND_N;
-          static const unsigned low[] = {ISKRA_DC_N, ISKRA_AND_N, ISKRA_V_N, ISKRA_PLUS_N};
-          pins &= ~low[old->seq.rgm & 3];
-          iskra_sources buses = {.m3 = {(uint8_t)~iskra_machine_observe(m).data, 255}};
-          next.route = iskra_route_bus(0x1ff, buses);
-          next.sample = iskra_p3(old->regs, pins, next.route.p3_select,
-                                 next.route.m1, (iskra_byte){0});
-          next.sampled = true;
-          iskra_p3_write(&next.regs, next.sample, true, false, false);
-          /* Diagnostic sample only. Do not feed speculative W latches
-           * into a subsequent branch without the P5 enables. */
-          next.regs.w1 = next.regs.w2 = ISKRA_X;
+        if (c.literal || c.memory) {
+          if (source(c, old->request, lines) != 2) return ISKRA_NEED_MUX;
+          buses.m3 = (iskra_byte){(uint8_t)~iskra_machine_observe(m).data, 255};
+          next.route = iskra_route_bus(old->commands_n, buses);
+          if (c.literal) sample_literal(&next);
+          else {
+            /* P5 D14.2 group Ya, II.t1 f0 -> P2 net 131. */
+            next.ao_n = next.route.m1;
+            events |= ISKRA_EV_AO;
+          }
         }
       }
+      if (c.memory && fc) {
+        if (m->profile.strict_data) return ISKRA_NEED_MEMORY_CONTROL;
+        next.regs = (iskra_registers){0};
+        next.p2 = (iskra_p2_registers){0};
+      }
     }
+    /* P5 D7 -> D23.3 -> D24.1. Projection of the group Ya term
+     * only. This strobe does not imply a P3 D5 reply or a RAM write. */
+    if (c.memory && (lines & 64) && f0) events |= ISKRA_EV_ACCESS_SET;
     if ((lines & 32) && c.pv && fc) events |= ISKRA_EV_PAGE;
     if ((lines & 32) && (c.literal || c.memory || (c.condition && take == ISKRA_LOW)) &&
         !old->timer.q1 && !old->timer.q2)

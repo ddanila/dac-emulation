@@ -74,16 +74,23 @@ capture. CPU state, the keyboard, outstanding local memory request and
 the two RAM banks are included in in-process checkpoints. Reset cancels
 the request and retains RAM. Power clears the known masks.
 
-The default profile follows the address controls in isolation. For
-20–23 it also samples a candidate path from ROM through the bus muxes
-and П3. This assumes idle source overrides. Masked-off bits remain
-unknown and projected flag writes cannot decide branches. Set
-`strict_data` to stop before unverified data effects. Neither mode
-implements a complete processor.
+The direct path samples the ROM bus for 20–23 at II.t1 f0 and writes
+the accumulator and W flags when f0 ends. Unknown inputs propagate by
+bit. A known flag can drive a conditional transfer. The first TAB/PK
+load stops until its M2 source is established. Source selection assumes idle
+external devices and no correction or asynchronous flag overrides.
+
+For 24/25 the model loads the raw low address counter from M1.
+With `strict_data` it stops at that boundary, before the memory exchange.
+The default profile projects independent AP controls past missing effects,
+invalidates affected registers and reports a candidate access strobe.
+The strobe alone cannot modify RAM. Neither profile boots a complete machine.
 
 The datapath API takes raw electrical levels. The bus route accepts
 settled source commands. Register writes and the f0 flag sample can be
-driven independently. The memory API instead takes logical data after
+driven independently. The П2 register helpers accept raw M4 and memory
+pins with the port selects already decoded. The RAM transaction API
+takes logical data after
 local selection, in 16-bit word coordinates. Begin holds a request,
 answer commits it once and release ends the exchange. Byte transfers
 use the low eight bus bits even for the upper half of the addressed word.

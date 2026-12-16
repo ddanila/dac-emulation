@@ -7,6 +7,14 @@ static uint8_t rom[ISKRA_ROM_SIZE];
 
 static void memory_test(iskra_machine *m) {
   iskra_memory_bus *bus = &m->state.memory;
+  assert(iskra_p2_load(&m->state.p2, ISKRA_FROM_M4, ISKRA_KEEP,
+                       (iskra_byte){0xfb,0xff}, (iskra_word){0}));
+  assert(iskra_p2_load(&m->state.p2, ISKRA_KEEP, ISKRA_FROM_MP,
+                       (iskra_byte){0}, (iskra_word){0x80cc,0xf0ff}));
+  assert(!iskra_p2_load(&m->state.p2, ISKRA_FROM_MP, (iskra_p2_source)3,
+                        (iskra_byte){0}, (iskra_word){0}));
+  iskra_word raw = iskra_p2_output(m->state.p2);
+  assert(raw.data==0x80fb && raw.known==0xf0ff);
   iskra_memory_request req = {.address=0x420, .wide=true, .write=true,
                               .data={0x0180,0xffff}};
   assert(!iskra_memory_begin(bus,(iskra_memory_request){.address=2048}));
@@ -74,13 +82,57 @@ static void control_test(iskra_machine *m) {
   rom[1]=1;
   iskra_machine_power(m);
   m->profile.strict_data=true;
-  assert(iskra_machine_run(m,30,ISKRA_ROM_SIZE)==ISKRA_NEED_BUS);
-  assert(m->state.edges==13 && !m->state.sampled);
-  m->profile.strict_data=false;
-  assert(iskra_machine_tick(m)==ISKRA_PROGRESS);
+  assert(iskra_machine_run(m,14,ISKRA_ROM_SIZE)==ISKRA_BUDGET);
   assert(m->state.sampled && m->state.sample.m2.value==0xfe);
-  assert(m->state.sample.f.known==1 && !m->state.sample.f.value);
+  assert(m->state.sample.f.known==0xfe && m->state.sample.f.value==0xfe);
+  assert(!m->state.regs.rgcm.known);
+  iskra_state before_write=iskra_machine_save(m);
+  for (int replay=0; replay<2; ++replay) {
+    assert(iskra_machine_load(m,&before_write));
+    assert(iskra_machine_tick(m)==ISKRA_PROGRESS);
+    assert(m->state.events==ISKRA_EV_WRITE);
+    assert(m->state.regs.rgcm.known==0xfe && m->state.regs.w1==ISKRA_X);
+  }
   assert(iskra_machine_run(m,20,2)==ISKRA_BREAK);
+  /* Mask one register bit and let the following conditional choose its own AP. */
+  rom[2]=0x2c;
+  rom[3]=0x91;
+  for (int bit=0; bit<2; ++bit) {
+    iskra_machine_power(m);
+    m->state.regs.rgcm=(iskra_byte){bit,1};
+    assert(iskra_machine_run(m,49,bit ? 4 : 0x91)==ISKRA_BREAK);
+    assert(m->state.regs.w1==(bit ? ISKRA_HIGH : ISKRA_LOW));
+  }
+  /* A known accumulator alone cannot establish the first PK source. */
+  rom[0]=0x30;
+  iskra_machine_power(m);
+  m->state.regs.rgcm=(iskra_byte){0xa5,0xff};
+  assert(iskra_machine_run(m,6,ISKRA_ROM_SIZE)==ISKRA_NEED_M2);
+  assert(iskra_machine_observe(m).address==1);
+  for (int op=0x24; op<=0x25; ++op) {
+    rom[0]=op;
+    rom[1]=0x45;
+    iskra_machine_power(m);
+    assert(iskra_machine_run(m,20,ISKRA_ROM_SIZE)==ISKRA_NEED_MEMORY_CONTROL);
+    assert(m->state.ao_n.value==0xba && m->state.ao_n.known==255);
+    assert(!m->state.memory.pending && (m->state.events & ISKRA_EV_AO));
+    assert(iskra_machine_tick(m)==ISKRA_NEED_MEMORY_CONTROL && m->state.edges==14);
+  }
+  for (unsigned op=0x20; op<=0x23; ++op) {
+    for (unsigned a=0; a<256; ++a) {
+      iskra_machine_power(m);
+      m->state.regs.rgcm=(iskra_byte){a,255};
+      rom[0]=op;
+      rom[1]=0x69;
+      unsigned b=0x96;
+      uint8_t expected[]={(uint8_t)~(a^b), a|b, a&b, a+b+1};
+      assert(iskra_machine_run(m,15,ISKRA_ROM_SIZE)==ISKRA_BUDGET);
+      assert(m->state.regs.rgcm.known==255 && m->state.regs.rgcm.value==expected[op-0x20]);
+      assert(m->state.regs.w1==((op!=0x23 && expected[op-0x20]==255) ? ISKRA_HIGH : ISKRA_LOW));
+      if (op==0x23) assert(m->state.regs.w2==(a+b+1>255 ? ISKRA_LOW : ISKRA_HIGH));
+    }
+  }
+  m->profile.strict_data=false;
   iskra_machine_power(m);
 }
 
