@@ -427,7 +427,7 @@ test: test-iskra-p6
 test-iskra-p6: build/iskra-p6-test
 	./build/iskra-p6-test
 
-build/iskra-p6-test: tests/integration/iskra_p6.c machines/iskra1256/p6.c machines/iskra1256/p6.h
+build/iskra-p6-test: tests/integration/iskra_p6.c machines/iskra1256/p6.c machines/iskra1256/p6.h machines/iskra1256/decode.c machines/iskra1256/decode.h
 	mkdir -p build
 	$(CC) $(CFLAGS) -I. $(filter %.c,$^) -o $@
 

@@ -30,3 +30,11 @@ the ready code and assumes a single interrupt enable per arm. These latch
 lifetimes require hardware confirmation. It omits scan phase, debounce,
 simultaneous-key priority and response timing. Test with
 `make test-iskra-keyboard`.
+
+## Decoder outputs
+
+The decoder maps a latched byte to asserted lines on П4 and П5.
+It follows 3.093.357 and 3.093.358. The component identifiers are
+D numbers, separate from the placement numbers printed with a plus sign.
+A zero mask means no output selected on the modeled package. It does
+not imply a no-op. No control timing or arithmetic is inferred.
