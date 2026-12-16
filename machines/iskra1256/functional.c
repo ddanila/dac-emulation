@@ -5,7 +5,10 @@ void iskra_functional_init(iskra_functional *m, const uint8_t *image, const uint
 }
 
 static bool available(iskra_functional *m, unsigned address) {
-  if (address < 0x4000 && (!m->valid || m->valid[address])) return true;
+  if (address < 0x4000 && (!m->valid || m->valid[address])) {
+    if (m->reads) m->reads[address] = 1;
+    return true;
+  }
   m->fault = (uint16_t)address;
   return false;
 }

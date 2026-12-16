@@ -7,7 +7,10 @@ static void guarded_reads(void) {
   uint8_t valid[16384] = {1};
   iskra_functional m;
   iskra_functional_init(&m, rom, valid);
+  uint8_t reads[16384] = {0};
+  m.reads = reads;
   assert(iskra_functional_step(&m)==ISKRA_F_HOLE && m.fault==1 && !m.instructions);
+  assert(reads[0] && !reads[1]);
   valid[1]=valid[2]=1;
   assert(iskra_functional_run(&m, 4)==ISKRA_F_HOLE && m.fault==3);
   valid[3]=1;
@@ -16,6 +19,8 @@ static void guarded_reads(void) {
   assert(iskra_functional_run(&m, 4)==ISKRA_F_HOLE && m.fault==0x2042);
   valid[0x2042]=1;
   assert(iskra_functional_step(&m)==ISKRA_F_HOLE && m.fault==0x2000);
+  assert(reads[1] && reads[2] && reads[3] && reads[9] && reads[0x2042]);
+  assert(!reads[4] && !reads[0x2000]);
 }
 
 static void decimal_call(void) {

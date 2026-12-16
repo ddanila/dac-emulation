@@ -8,6 +8,9 @@
  * are supplied by the caller and must each cover 0x4000 reader bytes. */
 typedef struct {
   const uint8_t *image, *valid;
+  /* Optional caller-owned 0x4000-byte read map. Set after init.
+   * Each successful opcode, operand or table read marks its byte. */
+  uint8_t *reads;
   uint8_t ram[4096], acc, page, sp, device, output, input;
   uint16_t pc, bank, address, stack[16], written, fault;
   bool w1, w2, polled;
