@@ -314,7 +314,38 @@ static void control_test(iskra_machine *m) {
   iskra_machine_power(m);
 }
 
+static void constant_test(void) {
+  static uint8_t image[ISKRA_ROM_SIZE];
+  iskra_machine m;
+  iskra_profile p = {.strict_data=true};
+  image[0] = 0x58;
+  assert(iskra_machine_init(&m,image,sizeof image,p));
+  assert(iskra_machine_run(&m,12,ISKRA_ROM_SIZE)==ISKRA_NEED_BUS);
+  iskra_state strict = iskra_machine_save(&m);
+  p.experiment.group_k = ISKRA_K_PRESET_PLUS;
+  assert(iskra_machine_init(&m,image,sizeof image,p));
+  assert(!iskra_machine_load(&m,&strict));
+  m.state.regs.rgcm = (iskra_byte){255,255};
+  assert(iskra_machine_run(&m,6,ISKRA_ROM_SIZE)==ISKRA_BUDGET);
+  assert(m.state.events & ISKRA_EV_K_BUS);
+  assert(m.state.route.m1.known==3 && m.state.route.m1.value==3);
+  assert(iskra_machine_tick(&m)==ISKRA_PROGRESS);
+  assert((m.state.events & ISKRA_EV_WRITE) && m.state.regs.rgcm.known!=255);
+  iskra_state partial = iskra_machine_save(&m);
+  p.experiment.select4 = (iskra_byte){252,252};
+  assert(iskra_machine_init(&m,image,sizeof image,p));
+  assert(!iskra_machine_load(&m,&partial));
+  for (unsigned i=0x50;i<0x58;++i) {
+    image[0]=i;
+    iskra_machine_power(&m);
+    assert(iskra_machine_run(&m,12,ISKRA_ROM_SIZE)==ISKRA_NEED_BUS);
+  }
+  p.experiment.select4.known=255;
+  assert(!iskra_machine_init(&m,image,sizeof image,p));
+}
+
 int main(void) {
+  constant_test();
   for (unsigned a = 0; a < 256; ++a) {
     for (unsigned b = 0; b < 256; ++b) {
       iskra_alu_output add = iskra_alu(a, b, 9, false, true);

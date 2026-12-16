@@ -31,6 +31,9 @@ void iskra_machine_power(iskra_machine *m) {
 
 bool iskra_machine_init(iskra_machine *m, const uint8_t *rom, size_t size, iskra_profile profile) {
   if (!m || !rom || size != ISKRA_ROM_SIZE ||
+      (unsigned)profile.experiment.group_k > ISKRA_K_PRESET_MINUS ||
+      (profile.experiment.select4.known & 3) ||
+      (profile.experiment.select4.value & ~profile.experiment.select4.known) ||
       (unsigned)profile.experiment.read > ISKRA_READ_PLUS ||
       (profile.experiment.select5.known & 15) ||
       (profile.experiment.select5.value & ~profile.experiment.select5.known))
@@ -70,6 +73,9 @@ iskra_state iskra_machine_save(const iskra_machine *m) { return m->state; }
 bool iskra_machine_load(iskra_machine *m, const iskra_state *s) {
   iskra_experiment e = m->profile.experiment;
   if (!s || s->experiment.read != e.read ||
+      s->experiment.group_k != e.group_k ||
+      s->experiment.select4.known != e.select4.known ||
+      s->experiment.select4.value != e.select4.value ||
       s->experiment.local_cpu_byte != e.local_cpu_byte ||
       s->experiment.released_high != e.released_high ||
       s->experiment.select5.value != e.select5.value ||
@@ -92,7 +98,7 @@ bool iskra_machine_load(iskra_machine *m, const iskra_state *s) {
 }
 
 typedef struct {
-  bool pv, ret, pk, tab, branch, indirect, carry_page, memory, store, load_rso, group_k, short_a, literal, condition, arithmetic;
+  bool pv, ret, pk, tab, branch, indirect, carry_page, memory, store, load_rso, group_k, k_minus, short_a, literal, condition, arithmetic;
   unsigned pins;
 } controls;
 
@@ -107,7 +113,8 @@ static controls decode(uint8_t byte) {
     .indirect = d.p5_d2 & 0x8080,
     .carry_page = d.p4_d3 & (1u << 10),
     .memory = d.p4_d1 & 0x30,
-    .group_k = d.p5_d3 & 0x0cf0,
+    .group_k = d.p5_d3 & 0x0cc0,
+    .k_minus = d.p5_d3 & ((1u << 6) | (1u << 10)), /* P5 D18.2 (drawing 2) */
     .short_a = d.p5_d2 & (1u << 14),
     .load_rso = d.p4_d3 & (1u << 4),
     .store = d.p4_d1 & 0x20,
@@ -262,6 +269,7 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
   iskra_state next;
   memcpy(&next, old, offsetof(iskra_state, ram));
   controls c = decode(old->seq.rgm);
+  bool k_trial = c.group_k && old->experiment.group_k != ISKRA_K_STOP;
   if (old->events & ISKRA_EV_ACCESS_SET) {
     if (start_call(&m->state)) return ISKRA_PROGRESS;
     if (m->profile.strict_data) return c.short_a ? ISKRA_NEED_SHORT_ACCESS : ISKRA_NEED_MEMORY_CONTROL;
@@ -289,6 +297,11 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
     next.commands_n = iskra_direct_commands(c.pk, c.tab, previous);
     if ((c.store && (previous & 32)) || (c.load_rso && (previous & 1))) next.commands_n &= ~ISKRA_RGCM_N;
   }
+  if (old->sampled && fc && k_trial && (lines & 2)) {
+    /* Candidate P4 D26/D29 and D18.3 release, AVDC inactive. */
+    iskra_p3_write(&next.regs, old->sample, true, true, false);
+    events |= ISKRA_EV_WRITE;
+  }
   if (old->sampled && fc && c.literal && (lines & 16)) {
     /* P4 D26/D29 and D18.3 release together at the end of f0. */
     iskra_p3_write(&next.regs, old->sample, true, true, old->seq.rgm != 0x23);
@@ -299,7 +312,7 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
   } else if (old->seq.rgm_valid) {
     if (f0 && (lines & 1)) {
       if (!c.pv && !c.ret && !c.branch && !c.condition && !c.literal &&
-          !c.pk && !c.tab && !c.memory && !c.short_a && !c.load_rso) {
+          !c.pk && !c.tab && !c.memory && !c.short_a && !c.load_rso && !k_trial) {
         if (m->profile.strict_data) return ISKRA_NEED_BUS;
         /* Unmodeled writes must not leave a stale known flag. */
         next.regs = (iskra_registers){0};
@@ -336,12 +349,26 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
       iskra_p2_load(&next.p2, ISKRA_KEEP, ISKRA_FROM_M4, next.route.m4, (iskra_word){0});
       events |= ISKRA_EV_RSO;
     }
-    /* Projection only. P6 D30.1 selects input 4, with only D1
-     * and D2 pin 15 traced. No destination strobe implied. */
+    /* P6 D30.1. The two preset interpretations are isolated from
+     * strict execution. D33.2 clears on exit from I.t1. */
+    if (k_trial && !old->timer.period && !old->timer.phase && next.timer.phase == 1)
+      next.regs.w0 = ISKRA_LOW;
+    if (k_trial && (lines & 2)) {
+      bool preset = old->experiment.group_k == ISKRA_K_PRESET_PLUS ? !c.k_minus : c.k_minus;
+      next.regs.w0 = preset ? ISKRA_HIGH : ISKRA_LOW;
+    }
     if (c.group_k && f0 && (lines & 2)) {
       if (source(c, old->request, lines) != 4) return ISKRA_NEED_MUX;
-      buses.m3 = (iskra_byte){~old->seq.rgm & 3, 3};
+      iskra_byte high = old->experiment.select4;
+      buses.m3 = (iskra_byte){(~old->seq.rgm & 3) | high.value, 3 | high.known};
       next.route = iskra_route_bus(old->commands_n, buses);
+      if (k_trial) {
+        if (next.route.p3_select) return ISKRA_NEED_M2;
+        unsigned pins = ISKRA_II_T1_N | ISKRA_DC_N | ISKRA_AND_N | ISKRA_V_N |
+                        (c.k_minus ? ISKRA_PLUS_N : ISKRA_MINUS_N);
+        next.sample = iskra_p3(next.regs,pins,0,next.route.m1,(iskra_byte){0});
+        next.sampled = true;
+      }
       events |= ISKRA_EV_K_BUS;
     }
     if (c.short_a && f0 && (lines & 2)) {

@@ -28,11 +28,16 @@ enum {
 };
 /* Unverified board options. All zero preserves the evidence-only run. */
 typedef enum { ISKRA_READ_STOP, ISKRA_READ_IDLE, ISKRA_READ_PLUS } iskra_read_trial;
+typedef enum {
+  ISKRA_K_STOP, ISKRA_K_PRESET_PLUS, ISKRA_K_PRESET_MINUS
+} iskra_k_trial;
 typedef struct {
   bool local_cpu_byte; /* P2 low bus only, no DMA */
   bool released_high; /* extend confirmed P2 pulls to all RSO pins */
   iskra_byte select5; /* raw D5..8 pin 14 levels, bits 4..7 */
   iskra_read_trial read;
+  iskra_byte select4; /* D3..8 pin 15, raw bits 2..7 */
+  iskra_k_trial group_k;
 } iskra_experiment;
 
 typedef struct {

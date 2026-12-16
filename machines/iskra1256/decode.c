@@ -27,7 +27,7 @@ bool iskra_cycle_pin(uint8_t rgm) {
   /* P4 D12 + inverter. Each group is an active-low wire. */
   iskra_decode d = iskra_decode_byte(rgm);
   bool local = (d.p4_d1 & 0x0380) || (d.p4_d3 & 0x1410);
-  bool group_k = d.p5_d3 & 0x0cf0;
+  bool group_k = d.p5_d3 & 0x0cc0;
   bool group_a = d.p5_d2 & 0x5400;
   bool group_pm = d.p5_d2 & 0x2040;
   bool group_b = !(rgm & 0x30) && (rgm & 0xc0);
