@@ -439,3 +439,12 @@ test-iskra-keyboard: build/iskra-keyboard-test
 build/iskra-keyboard-test: tests/integration/iskra_keyboard.c machines/iskra1256/keyboard.c machines/iskra1256/keyboard.h
 	mkdir -p build
 	$(CC) $(CFLAGS) -I. $(filter %.c,$^) -o $@
+
+.PHONY: test-iskra-sequencer
+test: test-iskra-sequencer
+test-iskra-sequencer: build/iskra-sequencer-test
+	./build/iskra-sequencer-test
+
+build/iskra-sequencer-test: tests/integration/iskra_sequencer.c $(foreach part,fetch timing sequencer p6 decode,machines/iskra1256/$(part).c machines/iskra1256/$(part).h)
+	mkdir -p build
+	$(CC) $(CFLAGS) -I. $(filter %.c,$^) -o $@

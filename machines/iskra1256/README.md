@@ -4,7 +4,7 @@ Experimental internal component of the ROM interface (П6, drawing 3.055.150
 variant 1). The eight-bit address counter wraps locally. Its high address,
 command phase, stack and control timing are separate circuits. The caller
 supplies their signals. Input select values 0–3 use nets 1–8, 85–92, 9–16
-and 93–100 respectively. The other mux paths remain unresolved.
+and 93–100 respectively. Page-only inputs are handled by the sequencer.
 
 Test with `make test-iskra-p6`. The separate Iskra hardware research
 repository compares this component with a structural Verilog model.
@@ -37,4 +37,30 @@ The decoder maps a latched byte to asserted lines on П4 and П5.
 It follows 3.093.357 and 3.093.358. The component identifiers are
 D numbers, separate from the placement numbers printed with a plus sign.
 A zero mask means no output selected on the modeled package. It does
-not imply a no-op. No control timing or arithmetic is inferred.
+not imply a no-op. Timing is modeled separately. Arithmetic is unresolved.
+
+## Timing and ROM control
+
+Run `make test-iskra-sequencer`. The timing API advances one edge of
+П3 net 208 in the free-running case. It accepts known masks for the
+period inputs and stops before an edge requiring an unknown level.
+The D23/D24 feedback and the decoder enable polarity are reconstruction
+hypotheses. The clock block circuit and propagation delays are omitted.
+
+The sequencer accepts individual external pulses, including separate
+stack count and write pulses. Its 16-slot return stack assumes inverted
+RAM outputs and a relative initial pointer of zero. It rejects unwritten
+slots. On drawing (1) the page mux also accepts select 7 with the low five
+РгМ bits and the separate ТгУСП bit. Selects 4–6 remain unresolved.
+The caller supplies 32 KiB in logical reader order. A latch pulse samples
+the current byte. Moving the address leaves the decoder inputs unchanged.
+Power and Reset initialize separate experiments using the manual entry
+addresses. There is no autonomous instruction dispatcher.
+
+The fetch API runs one initial period with an active ROM request,
+prompt data, an unblocked clock and all unrelated write controls idle.
+It holds the selected X1:30 level throughout. The cycle pin is reconstructed
+from the P4 and P5 group gates on the (2) drawings. At the final period
+edge the timer indicates whether period I repeats or period II follows.
+The API then returns ISKRA_STOP. It does not execute the rest of the
+control network or establish a firmware instruction boundary.
