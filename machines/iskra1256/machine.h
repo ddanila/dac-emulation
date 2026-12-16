@@ -14,7 +14,7 @@ typedef enum {
   ISKRA_NEED_CONDITION, ISKRA_NEED_DATAPATH,
   ISKRA_NEED_PERIOD, ISKRA_NEED_ALU, ISKRA_NEED_STACK, ISKRA_NEED_MUX,
   ISKRA_BREAK, ISKRA_NEED_M2, ISKRA_NEED_BUS, ISKRA_MEMORY_WAIT,
-  ISKRA_NEED_MEMORY_CONTROL, ISKRA_NEED_READ_PATH
+  ISKRA_NEED_MEMORY_CONTROL, ISKRA_NEED_READ_PATH, ISKRA_NEED_SHORT_ACCESS
 } iskra_result;
 
 enum {
@@ -43,8 +43,9 @@ typedef struct {
   uint64_t edges;
   uint16_t events, commands_n;
   bool request, reset, ready;
-  /* Unresolved P2 inputs. A fixture may supply settled raw levels.
-   * X lanes or nonlocal addresses never authorize a RAM cycle. */
+  /* Width remains external. Supplying only byte width derives the word
+   * and lane from AO and RSO. amp_high_n or upper_n selects the legacy
+   * fixture with explicit word-coordinate pins instead. */
   iskra_byte amp_high_n;
   iskra_level upper_n, wide_n;
   bool memory_ready, cpu_call, read_unrouted;

@@ -74,7 +74,7 @@ bool iskra_machine_load(iskra_machine *m, const iskra_state *s) {
 }
 
 typedef struct {
-  bool pv, ret, pk, tab, branch, indirect, carry_page, memory, store, literal, condition, arithmetic;
+  bool pv, ret, pk, tab, branch, indirect, carry_page, memory, store, short_a, literal, condition, arithmetic;
   unsigned pins;
 } controls;
 
@@ -89,6 +89,7 @@ static controls decode(uint8_t byte) {
     .indirect = d.p5_d2 & 0x8080,
     .carry_page = d.p4_d3 & (1u << 10),
     .memory = d.p4_d1 & 0x30,
+    .short_a = d.p5_d2 & (1u << 14),
     .store = d.p4_d1 & 0x20,
     .literal = d.p4_d1 & 0xf,
     .condition = d.p4_d1 & 0x7000,
@@ -103,6 +104,7 @@ static controls decode(uint8_t byte) {
 /* Subset of P6 D30/D33 for address writes. During II.t1 a requested
  * continuation selects ROM. PV at II.t2 selects RgM/USP. */
 static unsigned source(controls c, bool request, unsigned lines) {
+  if (c.short_a && (lines & 2)) return 5;
   if (c.ret && (lines & 6)) return 1;
   if (c.pv && (lines & 32)) return 7;
   if (request && (c.pins & ISKRA_P3_105) && (lines & 16)) return 2;
@@ -129,12 +131,27 @@ static void sample_literal(iskra_state *s) {
 /* A held CPU call suspends the sequencer. Service edges describe ordering,
  * not a measured P1 latency. Resolve the address only once per call. */
 static bool start_call(iskra_state *s, bool store) {
-  if (s->ao_n.known != 255 || s->amp_high_n.known != 255 ||
-      !s->wide_n || (s->wide_n == ISKRA_HIGH && !s->upper_n)) return false;
+  if (!s->wide_n) return false;
+  unsigned address;
+  iskra_level upper = s->upper_n;
+  if (s->amp_high_n.known || upper) {
+    /* Legacy settled word-coordinate fixture. Never mix a partial
+     * override with the register-derived address. */
+    if (s->ao_n.known != 255 || s->amp_high_n.known != 255 ||
+        (s->wide_n == ISKRA_HIGH && !upper)) return false;
+    address = 0xffff ^ ((s->amp_high_n.value << 8) | s->ao_n.value);
+  } else {
+    /* Direct byte port. No assumption about word sequencing or RSO reset. */
+    if (s->wide_n != ISKRA_HIGH) return false;
+    iskra_address_pins pins = iskra_p2_direct_address(s->ao_n, s->p2.rso);
+    if (pins.amp_n.known != 0x7fff || !pins.upper_n) return false;
+    upper = pins.upper_n;
+    address = pins.amp_n.data ^ 0x7fff;
+  }
   iskra_word raw = iskra_p2_output(s->p2);
   iskra_memory_request request = {
-    .address = 0xffff ^ ((s->amp_high_n.value << 8) | s->ao_n.value),
-    .write = store, .wide = s->wide_n == ISKRA_LOW, .upper = s->upper_n == ISKRA_LOW,
+    .address = address,
+    .write = store, .wide = s->wide_n == ISKRA_LOW, .upper = upper == ISKRA_LOW,
     .data = {~raw.data & raw.known, raw.known}
   };
   if (!iskra_memory_begin(&s->memory, request)) return false;
@@ -176,8 +193,8 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
   memcpy(&next, old, offsetof(iskra_state, ram));
   controls c = decode(old->seq.rgm);
   if (old->events & ISKRA_EV_ACCESS_SET) {
-    if (start_call(&m->state, c.store)) return ISKRA_PROGRESS;
-    if (m->profile.strict_data) return ISKRA_NEED_MEMORY_CONTROL;
+    if (c.memory && start_call(&m->state, c.store)) return ISKRA_PROGRESS;
+    if (m->profile.strict_data) return c.short_a ? ISKRA_NEED_SHORT_ACCESS : ISKRA_NEED_MEMORY_CONTROL;
     if (!c.store) next.p2 = (iskra_p2_registers){0};
   }
   if (old->read_unrouted || ((old->events & ISKRA_EV_ACCESS_SET) && !c.store)) {
@@ -212,7 +229,7 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
   } else if (old->seq.rgm_valid) {
     if (f0 && (lines & 1)) {
       if (!c.pv && !c.ret && !c.branch && !c.condition && !c.literal &&
-          !c.pk && !c.tab && !c.memory) {
+          !c.pk && !c.tab && !c.memory && !c.short_a) {
         if (m->profile.strict_data) return ISKRA_NEED_BUS;
         /* Unmodeled writes must not leave a stale known flag. */
         next.regs = (iskra_registers){0};
@@ -232,6 +249,18 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
     if (fc && (lines & 2)) {
       if (c.carry_page) events |= ISKRA_EV_USP;
     }
+    if (c.short_a && f0 && (lines & 2)) {
+      /* P6 D30/D33/D32, select 5. D1..3 pin 14 take raw RgM,
+       * D4 pin 14 shares the low enable rail. D5..8 unresolved. */
+      if (source(c, old->request, lines) != 5) return ISKRA_NEED_MUX;
+      buses.m3 = (iskra_byte){~old->seq.rgm & 7, 15};
+      next.route = iskra_route_bus(old->commands_n, buses);
+      next.ao_n = next.route.m1;
+      events |= ISKRA_EV_AO;
+    }
+    /* P5 D9.2 and the I.t3 term of D7. Do not borrow the
+     * direct 24/25 transfer direction or external address fixture. */
+    if (c.short_a && f0 && (lines & 4)) events |= ISKRA_EV_ACCESS_SET;
     /* The later P4 D34 terms do not establish an I.t2 source. */
     if ((c.pk || c.tab) && f0 && (lines & 2)) return ISKRA_NEED_M2;
     if (c.ret) {

@@ -11,6 +11,11 @@ bool iskra_p2_load(iskra_p2_registers *regs, iskra_p2_source low, iskra_p2_sourc
                    iskra_byte m4, iskra_word mp_n);
 iskra_word iskra_p2_output(iskra_p2_registers regs);
 
+/* Candidate direct address outputs at the P2 register boundary.
+ * AMP1..15 and ML/ST are raw. Does not imply access or width. */
+typedef struct { iskra_word amp_n; iskra_level upper_n; } iskra_address_pins;
+iskra_address_pins iskra_p2_direct_address(iskra_byte ao_n, iskra_byte rso_n);
+
 /* Logical local word coordinates, after P2 selection. Byte operations
  * always use bits 0..7 of the bus, including upper-byte accesses. */
 typedef struct {

@@ -80,21 +80,33 @@ bit. A known flag can drive a conditional transfer. The first TAB/PK
 load stops until its M2 source is established. Source selection assumes idle
 external devices and no correction or asynchronous flag overrides.
 
+For F0–F7 the candidate group A path loads four known AO bits at
+I.t2 f0. Strict execution stops at the I.t3 access pulse with
+`ISKRA_NEED_SHORT_ACCESS`. The open upper mux inputs and access
+controls remain unresolved. No address fixture can authorize this call.
+
 For 24/25 the model loads the raw low address counter from M1. The
 25 store term selects RgCM in II.t2 and loads RNO at II.t3 f0.
 With `strict_data` the next tick requires settled address and lane
 inputs. The default profile can project AP past an unresolved access,
 invalidating affected read state. Neither profile boots a complete machine.
 
-Fixtures may supply `amp_high_n` (complemented high address byte),
+The direct byte experiment uses `iskra_p2_direct_address` with AO
+and RSO raw levels. AO bit zero selects the lane. The other seven bits
+and RSO form the 15-bit word address. An explicit `wide_n=ISKRA_HIGH`
+with unknown override pins enables this experiment. Missing address
+bits stop the call. Reset clears RSO knowledge.
+
+Legacy fixtures may supply `amp_high_n` (complemented high word address byte),
 `wide_n` (low for a word) and `upper_n` (low for upper byte).
-These logical boundary inputs default to unknown. Only local word
+Supplying any known override address bit or lane selects this fixture
+and requires a complete word address. Inputs default to unknown. Only local word
 addresses 0–2047 are accepted. CALL freezes the transaction. ANSWER
 waits for `memory_ready` and commits once. RELEASE samples read pins
 into RNO and, for words, RSO. Strict mode then stops at NEED_READ_PATH
 until the register consumer is established. Service ticks suspend the
 CPU timer and model ordering only. Reset cancels calls and leaves
-fixture inputs intact. Power removes fixture inputs and sets ready.
+external pins intact. Power removes fixture inputs and sets ready.
 
 The datapath API takes raw electrical levels. The bus route accepts
 settled source commands. Register writes and the f0 flag sample can be

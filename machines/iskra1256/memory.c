@@ -21,6 +21,17 @@ iskra_word iskra_p2_output(iskra_p2_registers regs) {
   return (iskra_word){(regs.rno.value | (regs.rso.value << 8)) & known, known};
 }
 
+iskra_address_pins iskra_p2_direct_address(iskra_byte ao_n, iskra_byte rso_n) {
+  /* D25 M13 drives ML/ST. D25 M23 through D28 M23 drive AMP1..7.
+   * D9..12 supply AMP8..15 when their third ports are enabled. */
+  unsigned mask = (ao_n.known >> 1) | (rso_n.known << 7);
+  unsigned raw = (ao_n.value >> 1) | (rso_n.value << 7);
+  return (iskra_address_pins){
+    .amp_n = {raw & mask, mask},
+    .upper_n = !(ao_n.known & 1) ? ISKRA_X : (ao_n.value & 1) ? ISKRA_HIGH : ISKRA_LOW
+  };
+}
+
 static unsigned reverse_lane_bits(unsigned x) {
   x = ((x & 0x5555) << 1) | ((x >> 1) & 0x5555);
   x = ((x & 0x3333) << 2) | ((x >> 2) & 0x3333);

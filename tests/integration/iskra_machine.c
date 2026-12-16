@@ -113,6 +113,46 @@ static void cpu_memory_test(iskra_machine *m) {
   }
 }
 
+static void short_address_test(iskra_machine *m) {
+  for (int i=0; i<8; ++i) {
+    rom[0]=0xf0+i;
+    iskra_machine_power(m);
+    m->profile.strict_data=true;
+    m->state.amp_high_n=(iskra_byte){255,255};
+    m->state.wide_n=m->state.upper_n=ISKRA_HIGH;
+    assert(iskra_machine_run(m,6,ISKRA_ROM_SIZE)==ISKRA_BUDGET);
+    assert(m->state.events==ISKRA_EV_AO && m->state.ao_n.known==15);
+    assert(m->state.ao_n.value==(7-i));
+    assert(iskra_machine_run(m,12,ISKRA_ROM_SIZE)==ISKRA_NEED_SHORT_ACCESS);
+    assert(m->state.events==ISKRA_EV_ACCESS_SET && !m->state.memory.pending);
+    assert(iskra_machine_tick(m)==ISKRA_NEED_SHORT_ACCESS && m->state.edges==10);
+  }
+  rom[0]=0x25;
+  rom[1]=0x45;
+  iskra_machine_power(m);
+  m->state.wide_n=ISKRA_HIGH;
+  assert(iskra_machine_run(m,25,ISKRA_ROM_SIZE)==ISKRA_NEED_MEMORY_CONTROL);
+  m->state.p2.rso=(iskra_byte){0xf7,0x7f};
+  assert(iskra_machine_tick(m)==ISKRA_NEED_MEMORY_CONTROL);
+  m->state.p2.rso=(iskra_byte){0xef,255};
+  assert(iskra_machine_tick(m)==ISKRA_NEED_MEMORY_CONTROL);
+  m->state.p2.rso=(iskra_byte){0xf7,255};
+  iskra_state ready=iskra_machine_save(m);
+  assert(iskra_machine_tick(m)==ISKRA_PROGRESS);
+  assert(m->state.memory.request.address==0x422 && m->state.memory.request.upper);
+  assert(iskra_machine_load(m,&ready));
+  m->state.upper_n=ISKRA_LOW;
+  assert(iskra_machine_tick(m)==ISKRA_NEED_MEMORY_CONTROL);
+  for (unsigned a=0; a<65536; ++a) {
+    iskra_address_pins p=iskra_p2_direct_address((iskra_byte){~a,255},
+                                                 (iskra_byte){~(a>>8),255});
+    assert(p.amp_n.known==32767 && (p.amp_n.data^32767)==a/2);
+    assert(p.upper_n==((a&1) ? ISKRA_LOW : ISKRA_HIGH));
+  }
+  iskra_address_pins p=iskra_p2_direct_address((iskra_byte){255,0xfe},(iskra_byte){255,0});
+  assert(p.upper_n==ISKRA_X && p.amp_n.known==127 && p.amp_n.data==127);
+}
+
 static void control_test(iskra_machine *m) {
   for (int branch=0x2c; branch<=0x2f; ++branch) {
     for (int high=0; high<=1; ++high) {
@@ -213,6 +253,7 @@ int main(void) {
   datapath_test();
   memory_test(&m);
   cpu_memory_test(&m);
+  short_address_test(&m);
   control_test(&m);
   assert(iskra_machine_run(&m, 1, 0) == ISKRA_BREAK);
   m.state.ready = false;
