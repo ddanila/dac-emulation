@@ -457,3 +457,12 @@ test-iskra-machine: build/iskra-machine-test
 build/iskra-machine-test: tests/integration/iskra_machine.c $(foreach part,memory datapath ram alu machine keyboard timing sequencer p6 decode,machines/iskra1256/$(part).c machines/iskra1256/$(part).h)
 	mkdir -p build
 	$(CC) $(CFLAGS) -I. $(filter %.c,$^) -o $@
+
+.PHONY: test-iskra-functional
+test: test-iskra-functional
+test-iskra-functional: build/iskra-functional-test
+	./build/iskra-functional-test
+
+build/iskra-functional-test: tests/integration/iskra_functional.c $(foreach part,functional keyboard,machines/iskra1256/$(part).c machines/iskra1256/$(part).h)
+	mkdir -p build
+	$(CC) $(CFLAGS) -I. $(filter %.c,$^) -o $@

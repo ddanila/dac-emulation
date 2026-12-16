@@ -1,0 +1,28 @@
+#ifndef ISKRA_FUNCTIONAL_H
+#define ISKRA_FUNCTIONAL_H
+
+#include "keyboard.h"
+#include <stddef.h>
+
+/* Instruction-level П7 experiment. Image and optional byte-validity map
+ * are supplied by the caller and must each cover 0x4000 reader bytes. */
+typedef struct {
+  const uint8_t *image, *valid;
+  uint8_t ram[4096], acc, page, sp, device, output, input;
+  uint16_t pc, bank, address, stack[16], written, fault;
+  bool w1, w2, polled;
+  iskra_keyboard keys;
+  uint64_t instructions;
+} iskra_functional;
+
+typedef enum {
+  ISKRA_F_STEP, ISKRA_F_WAIT, ISKRA_F_DISPLAY, ISKRA_F_HOLE,
+  ISKRA_F_OPCODE, ISKRA_F_STACK, ISKRA_F_LIMIT
+} iskra_functional_result;
+
+void iskra_functional_init(iskra_functional *, const uint8_t *image, const uint8_t *valid);
+iskra_functional_result iskra_functional_step(iskra_functional *);
+/* Stop on a display byte (output), keyboard wait, fault or budget. */
+iskra_functional_result iskra_functional_run(iskra_functional *, size_t budget);
+
+#endif
