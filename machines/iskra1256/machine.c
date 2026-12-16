@@ -175,7 +175,7 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
     if (fc && (lines & 2)) {
       if (c.carry_page) events |= ISKRA_EV_USP;
     }
-    /* The later P4 D24 terms do not establish an I.t2 source. */
+    /* The later P4 D34 terms do not establish an I.t2 source. */
     if ((c.pk || c.tab) && f0 && (lines & 2)) return ISKRA_NEED_M2;
     if (c.ret) {
       if (f0 && (lines & 2)) events |= ISKRA_EV_LOAD;

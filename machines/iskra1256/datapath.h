@@ -31,7 +31,7 @@ typedef struct {
   iskra_byte m4, m1;
   unsigned p3_select;
 } iskra_route;
-/* Direct-source subset of P4 D24 and P5 D34. Other inputs idle.
+/* Direct-source subset of P4 D34 and P5 D34. Other inputs idle.
  * lines uses the bit numbering of iskra_timing_lines. */
 unsigned iskra_direct_commands(bool pk, bool tab, unsigned lines);
 iskra_route iskra_route_bus(unsigned commands_n, iskra_sources sources);
