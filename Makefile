@@ -463,6 +463,6 @@ test: test-iskra-functional
 test-iskra-functional: build/iskra-functional-test
 	./build/iskra-functional-test
 
-build/iskra-functional-test: tests/integration/iskra_functional.c $(foreach part,functional keyboard screen,machines/iskra1256/$(part).c machines/iskra1256/$(part).h)
+build/iskra-functional-test: tests/integration/iskra_functional.c machines/iskra1256/bosgi.h $(foreach part,functional keyboard screen,machines/iskra1256/$(part).c machines/iskra1256/$(part).h)
 	mkdir -p build
 	$(CC) $(CFLAGS) -I. $(filter %.c,$^) -o $@

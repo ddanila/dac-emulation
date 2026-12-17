@@ -1,6 +1,7 @@
 #include "machines/iskra1256/functional.h"
 #include "machines/iskra1256/screen.h"
 #include <assert.h>
+#include <string.h>
 
 static void guarded_reads(void) {
   uint8_t rom[16384] = {0x23, 5, 0x30, 0x20, [9]=0x42, [0x2042]=0x26};
@@ -97,6 +98,29 @@ static void display(void) {
   iskra_screen s;
   iskra_screen_init(&s);
   assert(s.width==64 && s.height==16 && !s.x && !s.y);
+  uint8_t pixels[ISKRA_RASTER_BYTES];
+  static const uint8_t yu[] = {23,21,21,29,21,21,23};
+  for (unsigned code=0; code<128; ++code) {
+    iskra_screen a, b;
+    iskra_screen_init(&a);
+    iskra_screen_init(&b);
+    iskra_screen_write(&a, code);
+    iskra_screen_write(&b, code+128);
+    assert(a.width==b.width && a.height==b.height && a.bells==b.bells);
+    assert(a.x==b.x && a.y==b.y && !memcmp(a.cells,b.cells,sizeof a.cells));
+    for (unsigned line=0; line<12; ++line)
+      assert(iskra_bosgi_dots(code,line)==iskra_bosgi_dots(code+128,line));
+  }
+  iskra_screen_write(&s, 0xe0);
+  iskra_screen_write(&s, 0xff);
+  iskra_screen_render(&s, 1, pixels);
+  for (unsigned i=0; i<7; ++i) {
+    assert(pixels[64*(i+2)]==yu[i]);
+    assert(!pixels[64*(i+2)+1]);
+  }
+  assert(pixels[64*10+2]==31);
+  iskra_screen_render(&s, 0, pixels);
+  assert(!pixels[64*10+2]);
   iskra_screen_write(&s, 14);
   for (int i=0; i<256; ++i) iskra_screen_write(&s, 'A'+i/32);
   assert(s.x==32 && s.y==7);
