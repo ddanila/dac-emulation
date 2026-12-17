@@ -56,7 +56,8 @@ typedef struct {
 
 typedef enum {
   ISKRA_F_STEP, ISKRA_F_WAIT, ISKRA_F_DISPLAY, ISKRA_F_HOLE,
-  ISKRA_F_OPCODE, ISKRA_F_STACK, ISKRA_F_LIMIT, ISKRA_F_PRINT
+  ISKRA_F_OPCODE, ISKRA_F_STACK, ISKRA_F_LIMIT, ISKRA_F_PRINT,
+  ISKRA_F_ALIAS_PAGE, ISKRA_F_ALIAS_DIGIT
 } iskra_functional_result;
 
 void iskra_functional_init(iskra_functional *, const uint8_t *image, const uint8_t *valid);

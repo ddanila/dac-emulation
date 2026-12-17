@@ -24,4 +24,8 @@ typedef struct {
 } iskra_instruction;
 const iskra_instruction *iskra_describe(unsigned code);
 unsigned iskra_disassemble(char text[64], unsigned pc, unsigned op, unsigned arg);
+/* Explicit inferred encodings. Default APIs retain .byte round trips. */
+const iskra_instruction *iskra_describe_extended(unsigned code);
+unsigned iskra_disassemble_mode(char text[64], unsigned pc, unsigned op, unsigned arg, int experimental);
+int iskra_assemble_mode(iskra_assembly *out, const char *source, int allow_wrap, int experimental);
 #endif

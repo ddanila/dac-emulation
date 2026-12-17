@@ -504,7 +504,7 @@ static void library_test(void) {
 
 static void unlisted_test(void) {
   static uint8_t bytes[ISKRA_ROM_SIZE];
-  static const uint8_t holes[]={0x2a,0x2b,0x32,0x33,0x34,0x37,0x38,0x3a,0x3c,0x3d,0x3e};
+  static const uint8_t holes[]={0x2a,0x2b,0x32,0x34,0x3a,0x3c};
   iskra_machine m;
   iskra_profile p=iskra_circuit_boot();
   for(unsigned i=0;i<sizeof holes;i++) {

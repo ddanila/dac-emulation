@@ -214,7 +214,7 @@ iskra_functional_result iskra_functional_step(iskra_functional *m) {
   unsigned pc = m->pc, page = pc & 0x3f00;
   if (m->observe) m->observe->count = 0;
   if (!available(m, pc, ISKRA_FETCH_OP)) return ISKRA_F_HOLE;
-  unsigned op = m->image[pc], next = iskra_next(pc, 1), operand = 0;
+  unsigned raw = m->image[pc], op = iskra_semantic(raw), next = iskra_next(pc, 1), operand = 0;
   iskra_functional_result result = ISKRA_F_STEP;
   if (iskra_operand(op)) {
     if (!available(m, next, ISKRA_FETCH_ARG)) return ISKRA_F_HOLE;
@@ -258,12 +258,21 @@ iskra_functional_result iskra_functional_step(iskra_functional *m) {
   } else if (op == I_DISPATCH) {
     unsigned slot = iskra_next(pc, 2 + m->acc);
     if (!available(m, next, ISKRA_FETCH_ARG) || !available(m, slot, ISKRA_LOOKUP)) return ISKRA_F_HOLE;
+    if (raw != op && m->image[next] > 63) return ISKRA_F_ALIAS_PAGE;
     next = (m->image[next] << 8) | m->image[slot];
     m->bank = next & 0x2000;
     m->acc = 0;
-  } else if (op == I_BANK || op == I_BANK_ALIAS) {
+  } else if (op == I_BANK) {
     m->bank = (pc & 0x2000) ^ 0x2000;
   } else if (op == I_BCDADD || op == I_BCDSUB) {
+    if (raw != op) {
+      unsigned offset = m->acc & 7, base = m->acc & 8 ? 8 : 16;
+      for (unsigned i = 0; i + offset < 8; ++i) {
+        unsigned a = m->ram[i], b = m->ram[base + offset + i];
+        if (a > 0x99 || b > 0x99 || (a & 15) > 9 || (b & 15) > 9)
+          return ISKRA_F_ALIAS_DIGIT;
+      }
+    }
     decimal(m, op == I_BCDSUB);
   } else if (op == I_RET) {
     if (!(m->written & (1u << m->sp))) return ISKRA_F_STACK;

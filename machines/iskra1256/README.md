@@ -193,18 +193,23 @@ Count ISKRA_EV_RETIRE once per successful tick. No interpreter is linked
 into the edge model. See the research repository's docs/circuit-boot.md
 for the switchable hypotheses and the limits of the boot experiment.
 
-The catalog runner opts into two additional experiments. Setting
+The circuit boot profile enables the decimal experiment. Setting
 `experiment.decimal` holds the sequencer during the §1.10 decimal
 transaction. Each byte takes two P1 reads, two low-slice P3 operations
 with decimal correction and a P1 write. Invalid digits and unknown
 operands stop execution. The number of edges is provisional.
 `experiment.expansion` maps a separate 4 KiB P1 array at 1000–1FFF.
-Both switches default off, including in the original circuit boot profile.
+Expansion defaults off.
+
+The interpreter and circuit boot profile accept six inferred encodings
+(33, 37, 38, 39, 3D, 3E). The decoder uses П4 D3 pin 5 for subtraction.
+The additional checks on alias inputs reject invalid packed decimals,
+unwritten returns and dispatch pages outside the 14-bit ROM before
+execution. Physical behavior is unconfirmed. The assembly mode APIs
+opt into explicit experimental names. Default listings preserve .byte.
 
 For isolated experiments only, setting `experiment.probe_unlisted` on
 the strict retirement profile permits the captured byte to drive its
-normal decoder lines. It also tests the hypothesis that П4 D3 pin 5
-selects decimal subtraction. Missing bus controls still stop execution.
-The interpreter, assembler and normal circuit profiles keep their original
-handling of undocumented bytes. Never load a probe snapshot into a normal
+normal decoder lines without experimental input checks. Missing bus
+controls still stop execution. Never load a probe snapshot into a normal
 profile.

@@ -14,6 +14,11 @@ int main(void) {
     assert(iskra_assemble(&a,line,0));
     assert(a.bytes[0]==i && a.kind[0] && (size==1 || a.bytes[1]==37));
     assert(!a.kind[size]);
+    size=iskra_disassemble_mode(line,0,i,37,1);
+    if (!d && iskra_describe_extended(i)) assert(!iskra_assemble(&a,line,0));
+    assert(iskra_assemble_mode(&a,line,0,1));
+    assert(a.bytes[0]==i && a.kind[0] && (size==1 || a.bytes[1]==37));
+    assert(!a.kind[size]);
   }
   assert(known==244 && rows==44 && !iskra_describe(0x39));
   assert(iskra_assemble(&a,".equ N, 0o10\n.kind 2\n.fill 2,(N-1)*3\n.hole 2\n"

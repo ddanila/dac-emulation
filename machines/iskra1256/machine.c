@@ -1,4 +1,5 @@
 #include "machine.h"
+#include "isa.h"
 #include <string.h>
 
 /* Idle P3 logic mode C writes all high even with unknown operands.
@@ -368,7 +369,7 @@ iskra_profile iskra_circuit_boot(void) {
     .local_cpu_byte=true,.released_high=true,.writeback=true,.empty_expansion=true,
     .select4={252,252},.select5={224,240},.select6={208,240},.explicit_b=true,
     .read=ISKRA_READ_PLUS,.group_k=ISKRA_K_PRESET_PLUS,.arithmetic_c4=true,.read_w=true,
-    .subtract=true,.fields=true,.indexed_rom=true,.peripheral=true,.retire=true}};
+    .subtract=true,.fields=true,.indexed_rom=true,.peripheral=true,.retire=true,.decimal=true}};
 }
 
 /* Candidate input transfer: cleared accumulator, complemented M1, plus.
@@ -407,9 +408,33 @@ static bool available(const iskra_machine *m) {
   return !m->valid || m->valid[iskra_machine_observe(m).address];
 }
 
-static bool unlisted(uint8_t op) {
-  return op==0x2a || op==0x2b || (op>=0x32 && op<=0x34) ||
-         op==0x37 || op==0x38 || op==0x3a || (op>=0x3c && op<=0x3e);
+/* Reject unsupported experimental inputs before capture. The private
+ * read port leaves the modeled bus, timing and transaction stream intact. */
+static iskra_result check_alias(iskra_machine *m, iskra_bus bus) {
+  iskra_state *s=&m->state;
+  if (iskra_unresolved(bus.data)) return ISKRA_UNLISTED;
+  if (bus.data==0x33 && !(s->seq.written & (1u<<s->seq.sp))) return ISKRA_NEED_STACK;
+  if (bus.data!=0x38 && bus.data!=0x3d && bus.data!=0x3e) return ISKRA_PROGRESS;
+  if (s->regs.rgcm.known!=255) return ISKRA_UNKNOWN_INPUT;
+  unsigned a=255-s->regs.rgcm.value;
+  if (bus.data==0x38) {
+    unsigned arg=iskra_next(bus.address,1), slot=iskra_next(bus.address,2+a);
+    if (m->valid && (!m->valid[arg] || !m->valid[slot])) return ISKRA_ROM_HOLE;
+    return m->rom[arg]>63 ? ISKRA_ALIAS_PAGE : ISKRA_PROGRESS;
+  }
+  unsigned first=(a&8 ? 8 : 16)+(a&7);
+  for (unsigned i=0; i<8-(a&7); ++i) {
+    for (unsigned j=0; j<2; ++j) {
+      unsigned addr=i+(j ? first : 0);
+      iskra_memory_bus port={0};
+      iskra_memory_request req={.address=addr/2,.upper=addr&1};
+      if (!iskra_memory_begin(&port,req) || !iskra_memory_answer(&port,&s->ram))
+        return ISKRA_NEED_MEMORY_CONTROL;
+      if (port.response.known!=255) return ISKRA_UNKNOWN_INPUT;
+      if ((port.response.data&15)>9 || (port.response.data>>4)>9) return ISKRA_ALIAS_DIGIT;
+    }
+  }
+  return ISKRA_PROGRESS;
 }
 
 /* §1.10: transaction-level candidate. Hold the period counter while the
@@ -563,8 +588,10 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
   }
   if (capture_due(old)) {
     if (!available(m)) return ISKRA_ROM_HOLE;
-    if (old->experiment.retire && !old->experiment.probe_unlisted &&
-        unlisted(iskra_machine_observe(m).data)) return ISKRA_UNLISTED;
+    if (old->experiment.retire && !old->experiment.probe_unlisted) {
+      iskra_result check=check_alias(m,iskra_machine_observe(m));
+      if (check!=ISKRA_PROGRESS) return check;
+    }
     events = ISKRA_EV_CAPTURE;
   } else if (old->seq.rgm_valid) {
     if (f0 && (lines & 1)) {
@@ -581,10 +608,8 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
         if (old->regs.rgcm.known!=255) return ISKRA_UNKNOWN_INPUT;
         unsigned control=255-old->regs.rgcm.value;
         next.bcd=(iskra_decimal){.phase=1,.src=(control&8 ? 8 : 16)+(control&7),
-          /* Candidate П4 D3 pin 5, active low. Keep the listed-only
-           * interpretation outside the raw decoder experiment. */
-          .minus=old->experiment.probe_unlisted ?
-            !!(iskra_decode_byte(old->seq.rgm).p4_d3 & (1u<<5)) : old->seq.rgm==0x36,
+          /* П4 D3 pin 5, active low. */
+          .minus=!!(iskra_decode_byte(old->seq.rgm).p4_d3 & (1u<<5)),
           .borrow_or_carry=!!(control&128)};
         next.second_bank=false;
       }

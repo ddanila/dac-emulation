@@ -11,6 +11,20 @@ enum iskra_opcode {
   I_K=0x68, I_SUB_A=0x70, I_ADD_B=0x80, I_STORE_B=0xc0
 };
 
+/* Encodings inferred from the low three decoder inputs on P4 D3.
+ * Preserve the fetched byte for bus reads, provenance and diagnostics. */
+static inline unsigned iskra_semantic(unsigned op) {
+  switch (op) {
+    case 0x33: case 0x37: case 0x38: case 0x39: case 0x3d: case 0x3e:
+      return op ^ 8;
+    default: return op;
+  }
+}
+
+static inline int iskra_unresolved(unsigned op) {
+  return op==0x2a || op==0x2b || op==0x32 || op==0x34 || op==0x3a || op==0x3c;
+}
+
 static inline unsigned iskra_next(unsigned pc, unsigned count) {
   return (pc & 0x3f00) | ((pc + count) & 255);
 }

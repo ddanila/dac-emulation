@@ -57,12 +57,23 @@ static const iskra_instruction rows[] = {
   ROW(0xe0,3,"ST.H","↑СА",short,1,ST,"2"),
   ROW(0xe8,3,"ST.H","↑С(А)",indirect,1,ST,"3.6"),
   ROW(0xf0,3,"ST","↑А",short,1,ST,"2"),
-  ROW(0xf8,3,"ST","↑(А)",indirect,1,ST,"3.6")
+  ROW(0xf8,3,"ST","↑(А)",indirect,1,ST,"3.6"),
+  ROW(0x33,0,"RET.33","ВВ?",none,1,"experimental RET alias","-"),
+  ROW(0x37,0,"PAGE.37","УСМ?",none,1,"experimental PAGE alias","-"),
+  ROW(0x38,0,"DISPATCH.38","ПК?",page,2,"experimental DISPATCH alias","-"),
+  ROW(0x39,0,"BANK.39","УСП?",none,1,"experimental BANK alias","-"),
+  ROW(0x3d,0,"BCDADD.3D","ЦСЛ?",none,1,"experimental BCDADD alias","-"),
+  ROW(0x3e,0,"BCDSUB.3E","ЦВЧ?",none,1,"experimental BCDSUB alias","-")
 };
 #define NROWS (sizeof rows / sizeof *rows)
 #define EQ(a,b) (strcmp((a),(b))==0)
 
 const iskra_instruction *iskra_describe(unsigned code) {
+  if (iskra_semantic(code)!=code) return NULL;
+  return iskra_describe_extended(code);
+}
+
+const iskra_instruction *iskra_describe_extended(unsigned code) {
   for (unsigned i=0; i<NROWS; ++i)
     if (code-rows[i].base < (1u<<rows[i].bits)) return rows+i;
   return NULL;
@@ -79,8 +90,12 @@ static void digits(char *text, unsigned n, unsigned width) {
 }
 
 unsigned iskra_disassemble(char text[64], unsigned pc, unsigned op, unsigned arg) {
-  const iskra_instruction *d=iskra_describe(op);
-  if (!d || (op==I_DISPATCH && arg>63)) {
+  return iskra_disassemble_mode(text,pc,op,arg,0);
+}
+
+unsigned iskra_disassemble_mode(char text[64], unsigned pc, unsigned op, unsigned arg, int experimental) {
+  const iskra_instruction *d=experimental ? iskra_describe_extended(op) : iskra_describe(op);
+  if (!d || (iskra_semantic(op)==I_DISPATCH && arg>63)) {
     strcpy(text,".byte $");
     digits(text,op,2);
     return 1;
@@ -109,7 +124,7 @@ typedef struct {
   iskra_assembly *out;
   const char *p;
   unsigned pass, line, pc, kind, bank, wrap;
-  int unresolved, symbol;
+  int unresolved, symbol, experimental;
 } parser;
 
 static int fail(parser *s, const char *reason) {
@@ -287,7 +302,9 @@ static int instruction(parser *s, const char *name) {
   int bracket=take(s,'[');
   const char *form=NULL;
   int reg=0;
-  if (EQ(name,"ADD") || EQ(name,"ST") || EQ(name,"SUB") || strchr(name,'.')) {
+  if (EQ(name,"ADD") || EQ(name,"ST") || EQ(name,"SUB") ||
+      EQ(name,"ADD.L") || EQ(name,"ADD.H") || EQ(name,"SUB.L") ||
+      EQ(name,"SUB.H") || EQ(name,"ST.L") || EQ(name,"ST.H")) {
     space(s);
     int first=toupper((unsigned char)s->p[0]);
     if ((first=='A' || first=='B') && digit(s->p[1])<16 &&
@@ -302,6 +319,8 @@ static int instruction(parser *s, const char *name) {
   for (unsigned i=0; i<NROWS; ++i) {
     const iskra_instruction *d=rows+i;
     if (!EQ(d->name,name)) continue;
+    if (!s->experimental && iskra_semantic(d->base)!=d->base)
+      return fail(s,"enable experimental mnemonics for aliases");
     const char *f=d->form;
     if (form ? !EQ(f,form) : (bracket || EQ(f,"reg") || EQ(f,"short") ||
                              EQ(f,"indirect") || EQ(f,"direct"))) continue;
@@ -332,7 +351,7 @@ static int instruction(parser *s, const char *name) {
       }
       if (!emit(s,arg,0)) return 0;
     }
-    if (op==I_BANK) s->bank=(pc&8192)^8192;
+    if (iskra_semantic(op)==I_BANK) s->bank=(pc&8192)^8192;
     else if (op<I_XOR) s->bank=pc&8192;
     return 1;
   }
@@ -358,9 +377,13 @@ static int statement(parser *s) {
 }
 
 int iskra_assemble(iskra_assembly *out, const char *source, int allow_wrap) {
+  return iskra_assemble_mode(out,source,allow_wrap,0);
+}
+
+int iskra_assemble_mode(iskra_assembly *out, const char *source, int allow_wrap, int experimental) {
   memset(out,0,sizeof *out);
   for (unsigned pass=0; pass<2; ++pass) {
-    parser s={.out=out,.pass=pass,.kind=1,.wrap=allow_wrap!=0};
+    parser s={.out=out,.pass=pass,.kind=1,.wrap=allow_wrap!=0,.experimental=experimental};
     for (const char *p=source; *p;) {
       ++s.line;
       char line[1024];
