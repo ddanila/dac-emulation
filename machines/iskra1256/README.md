@@ -200,3 +200,11 @@ with decimal correction and a P1 write. Invalid digits and unknown
 operands stop execution. The number of edges is provisional.
 `experiment.expansion` maps a separate 4 KiB P1 array at 1000–1FFF.
 Both switches default off, including in the original circuit boot profile.
+
+For isolated experiments only, setting `experiment.probe_unlisted` on
+the strict retirement profile permits the captured byte to drive its
+normal decoder lines. It also tests the hypothesis that П4 D3 pin 5
+selects decimal subtraction. Missing bus controls still stop execution.
+The interpreter, assembler and normal circuit profiles keep their original
+handling of undocumented bytes. Never load a probe snapshot into a normal
+profile.

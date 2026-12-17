@@ -502,7 +502,33 @@ static void library_test(void) {
   }
 }
 
+static void unlisted_test(void) {
+  static uint8_t bytes[ISKRA_ROM_SIZE];
+  static const uint8_t holes[]={0x2a,0x2b,0x32,0x33,0x34,0x37,0x38,0x3a,0x3c,0x3d,0x3e};
+  iskra_machine m;
+  iskra_profile p=iskra_circuit_boot();
+  for(unsigned i=0;i<sizeof holes;i++) {
+    bytes[0]=holes[i];
+    assert(iskra_machine_init(&m,bytes,sizeof bytes,p));
+    assert(iskra_machine_tick(&m)==ISKRA_UNLISTED && !m.state.edges);
+  }
+  iskra_state saved=iskra_machine_save(&m);
+  p.experiment.probe_unlisted=true;
+  bytes[0]=0x37;
+  assert(iskra_machine_init(&m,bytes,sizeof bytes,p));
+  assert(!iskra_machine_load(&m,&saved));
+  assert(iskra_machine_run(&m,50,1)==ISKRA_BREAK && m.state.seq.rgm==0x37);
+  bytes[0]=0x2a;
+  iskra_machine_power(&m);
+  assert(iskra_machine_run(&m,50,1)==ISKRA_NEED_BUS);
+  p.strict_data=false;
+  assert(!iskra_machine_init(&m,bytes,sizeof bytes,p));
+  p.strict_data=true; p.experiment.retire=false;
+  assert(!iskra_machine_init(&m,bytes,sizeof bytes,p));
+}
+
 int main(void) {
+  unlisted_test();
   library_test();
   circuit_test();
   constant_test();

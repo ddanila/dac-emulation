@@ -51,6 +51,7 @@ typedef struct {
   bool arithmetic_c4, read_w;
   bool writeback;
   bool subtract, fields, indexed_rom, peripheral, retire;
+  bool probe_unlisted; /* allow raw decode under strict retirement guards */
   bool decimal, expansion; /* digit serial trial and second P1 bank */
   bool empty_expansion; /* released data pins and timeout outside local RAM */
 } iskra_experiment;

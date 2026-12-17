@@ -52,6 +52,7 @@ void iskra_machine_power(iskra_machine *m) {
 
 bool iskra_machine_init(iskra_machine *m, const uint8_t *rom, size_t size, iskra_profile profile) {
   if (!m || !rom || size != ISKRA_ROM_SIZE ||
+      (profile.experiment.probe_unlisted && (!profile.strict_data || !profile.experiment.retire)) ||
       (profile.experiment.read_w && profile.experiment.read != ISKRA_READ_PLUS) ||
       (profile.experiment.empty_expansion && !profile.experiment.writeback) ||
       (profile.experiment.writeback && (!profile.experiment.local_cpu_byte ||
@@ -107,6 +108,7 @@ bool iskra_machine_load(iskra_machine *m, const iskra_state *s) {
       s->experiment.subtract != e.subtract || s->experiment.fields != e.fields ||
       s->experiment.indexed_rom != e.indexed_rom || s->experiment.retire != e.retire ||
       s->experiment.peripheral != e.peripheral ||
+      s->experiment.probe_unlisted != e.probe_unlisted ||
       s->experiment.expansion != e.expansion || s->experiment.decimal != e.decimal ||
       (s->second_bank && !e.expansion) ||
       (s->bcd.phase && (!e.decimal || s->bcd.phase>5 || s->bcd.dst>7 ||
@@ -551,7 +553,8 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
   }
   if (capture_due(old)) {
     if (!available(m)) return ISKRA_ROM_HOLE;
-    if (old->experiment.retire && unlisted(iskra_machine_observe(m).data)) return ISKRA_UNLISTED;
+    if (old->experiment.retire && !old->experiment.probe_unlisted &&
+        unlisted(iskra_machine_observe(m).data)) return ISKRA_UNLISTED;
     events = ISKRA_EV_CAPTURE;
   } else if (old->seq.rgm_valid) {
     if (f0 && (lines & 1)) {
@@ -568,7 +571,11 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
         if (old->regs.rgcm.known!=255) return ISKRA_UNKNOWN_INPUT;
         unsigned control=255-old->regs.rgcm.value;
         next.bcd=(iskra_decimal){.phase=1,.src=(control&8 ? 8 : 16)+(control&7),
-          .minus=old->seq.rgm==0x36,.borrow_or_carry=!!(control&128)};
+          /* Candidate П4 D3 pin 5, active low. Keep the listed-only
+           * interpretation outside the raw decoder experiment. */
+          .minus=old->experiment.probe_unlisted ?
+            !!(iskra_decode_byte(old->seq.rgm).p4_d3 & (1u<<5)) : old->seq.rgm==0x36,
+          .borrow_or_carry=!!(control&128)};
         next.second_bank=false;
       }
       events |= ISKRA_EV_COUNT;
