@@ -181,3 +181,14 @@ arithmetic commits. `read_w` clocks both flags with ACC after the final
 RNO read and requires `ISKRA_READ_PLUS`. The two options are checked on
 snapshot restore. Neither changes the functional interpreter. The trials
 model settled values outside IV.t2. Physical clock timing remains open.
+
+### Experimental circuit boot
+
+Use iskra_circuit_boot() with iskra_machine_init and set machine.valid to a
+ROM-sized presence map for sparse images. The caller supplies RAM contents
+and responds to ISKRA_EV_IO_CALL using iskra_machine_reply. A pending call
+holds the sequencer. Status -1 means no answer, 0..15 means an answered
+command. W1 follows the answer in both engines (3.030.002 ТО §1.9).
+Count ISKRA_EV_RETIRE once per successful tick. No interpreter is linked
+into the edge model. See the research repository's docs/circuit-boot.md
+for the switchable hypotheses and the limits of the boot experiment.

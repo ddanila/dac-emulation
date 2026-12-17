@@ -414,7 +414,44 @@ static void constant_test(void) {
   assert(!iskra_machine_init(&m,image,sizeof image,p));
 }
 
+static void circuit_test(void) {
+  static uint8_t valid[ISKRA_ROM_SIZE];
+  static uint8_t code[ISKRA_ROM_SIZE] = {0x30, 0x21, 0xfe, [0x21fe]=0x29};
+  iskra_machine m;
+  assert(iskra_machine_init(&m,code,sizeof code,iskra_circuit_boot()));
+  m.valid=valid;
+  for (int i=0;i<3;i++) {
+    assert(iskra_machine_run(&m,100,ISKRA_ROM_SIZE)==ISKRA_ROM_HOLE);
+    assert(iskra_machine_observe(&m).address==i);
+    valid[i]=1;
+  }
+  valid[0x21fe]=1;
+  assert(iskra_machine_run(&m,100,ISKRA_ROM_SIZE)==ISKRA_IO_WAIT);
+  iskra_state saved=iskra_machine_save(&m);
+  assert(saved.io.pending && !iskra_machine_reply(&m,(iskra_reply){.status=16}));
+  assert(iskra_machine_tick(&m)==ISKRA_IO_WAIT && m.state.edges==saved.edges);
+  assert(iskra_machine_reply(&m,(iskra_reply){.status=-1}));
+  assert(m.state.regs.w1==ISKRA_LOW && !iskra_machine_reply(&m,(iskra_reply){0}));
+  assert(iskra_machine_load(&m,&saved));
+  assert(iskra_machine_reply(&m,(iskra_reply){0}) && m.state.regs.w1==ISKRA_HIGH);
+  saved.experiment.fields=false;
+  assert(!iskra_machine_load(&m,&saved));
+  for (unsigned i=0;i<4;i++) {
+    iskra_memory_bus bus={0};
+    iskra_memory_request w={.write=true,.wide=true,.data={0x1234,65535}};
+    assert(iskra_memory_begin(&bus,w) && iskra_memory_answer(&bus,&m.state.ram));
+    assert(iskra_memory_release(&bus));
+    w.wide=false; w.upper=i>=2; w.field=1+i%2; w.data.data=255;
+    assert(iskra_memory_begin(&bus,w) && iskra_memory_answer(&bus,&m.state.ram));
+    assert(iskra_memory_release(&bus));
+    assert(iskra_memory_begin(&bus,(iskra_memory_request){.wide=true}));
+    assert(iskra_memory_answer(&bus,&m.state.ram));
+    assert(bus.response.data==(0x1234|(15<<(4*i))) && bus.response.known==65535);
+  }
+}
+
 int main(void) {
+  circuit_test();
   constant_test();
   flag_trials();
   writeback_test();

@@ -171,6 +171,9 @@ static iskra_functional_result command(iskra_functional *m) {
     m->acc = 2;
     if (cmd == 9) return ISKRA_F_DISPLAY;
   } else {
+    /* 3.030.002 ТО §1.9: W1 follows Ответ ВВ. A disconnected
+     * device times out, distinct from an answered status of zero. */
+    m->w1 = reply.status >= 0;
     m->acc = reply.status < 0 ? 0 : (uint8_t)reply.status;
     if (reply.valid_mask) m->input = reply.data & reply.valid_mask;
   }

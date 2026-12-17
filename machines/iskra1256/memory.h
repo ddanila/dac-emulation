@@ -40,6 +40,8 @@ typedef struct {
   uint16_t address;
   bool write, wide, upper;
   iskra_word data;
+  /* Byte port nibble enables, zero selects the complete byte. */
+  uint8_t field; /* 1 low, 2 high */
 } iskra_memory_request;
 
 typedef struct {

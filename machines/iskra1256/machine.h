@@ -14,7 +14,8 @@ typedef enum {
   ISKRA_NEED_CONDITION, ISKRA_NEED_DATAPATH,
   ISKRA_NEED_PERIOD, ISKRA_NEED_ALU, ISKRA_NEED_STACK, ISKRA_NEED_MUX,
   ISKRA_BREAK, ISKRA_NEED_M2, ISKRA_NEED_BUS, ISKRA_MEMORY_WAIT,
-  ISKRA_NEED_MEMORY_CONTROL, ISKRA_NEED_READ_PATH, ISKRA_NEED_SHORT_ACCESS
+  ISKRA_NEED_MEMORY_CONTROL, ISKRA_NEED_READ_PATH, ISKRA_NEED_SHORT_ACCESS,
+  ISKRA_ROM_HOLE, ISKRA_IO_WAIT, ISKRA_UNKNOWN_INPUT, ISKRA_UNLISTED
 } iskra_result;
 
 enum {
@@ -24,7 +25,9 @@ enum {
   ISKRA_EV_AO = 1024, ISKRA_EV_ACCESS_SET = 2048,
   ISKRA_EV_CALL = 4096, ISKRA_EV_ANSWER = 8192, ISKRA_EV_RELEASE = 16384,
   ISKRA_EV_RSO = 32768, ISKRA_EV_DROP_CALL = 65536, ISKRA_EV_READ_ACC = 131072,
-  ISKRA_EV_K_BUS = 262144, ISKRA_EV_TIMEOUT = 524288
+  ISKRA_EV_K_BUS = 262144, ISKRA_EV_TIMEOUT = 524288,
+  ISKRA_EV_LOOKUP = 1u<<20, ISKRA_EV_IO_CALL = 1u<<21,
+  ISKRA_EV_IO_REPLY = 1u<<22, ISKRA_EV_RETIRE = 1u<<23
 };
 /* Unverified board options. All zero preserves the evidence-only run. */
 typedef enum { ISKRA_READ_STOP, ISKRA_READ_IDLE, ISKRA_READ_PLUS } iskra_read_trial;
@@ -47,6 +50,7 @@ typedef struct {
    * Neither is implied by accumulator writeback. */
   bool arithmetic_c4, read_w;
   bool writeback;
+  bool subtract, fields, indexed_rom, peripheral, retire;
   bool empty_expansion; /* released data pins and timeout outside local RAM */
 } iskra_experiment;
 
@@ -57,7 +61,16 @@ typedef struct {
   iskra_experiment experiment;
 } iskra_profile;
 
+/* Logical external data pins. pending freezes the CPU until acknowledged. */
 typedef struct {
+  uint8_t output, input, device, command, status;
+  bool pending, answered;
+} iskra_io_port;
+
+typedef struct {
+  iskra_io_port io;
+  uint8_t saved_ap, page_operand;
+  iskra_byte index_n;
   iskra_sequencer seq;
   iskra_experiment experiment;
   iskra_timing timer;
@@ -87,8 +100,12 @@ typedef struct {
 typedef struct {
   const uint8_t *rom;
   iskra_profile profile;
+  const uint8_t *valid; /* optional ISKRA_ROM_SIZE map, same lifetime as rom */
   iskra_state state;
 } iskra_machine;
+
+iskra_profile iskra_circuit_boot(void);
+bool iskra_machine_reply(iskra_machine *, iskra_reply);
 
 /* Borrow the logical reader image. Keep it alive for the machine lifetime. */
 bool iskra_machine_init(iskra_machine *m, const uint8_t *rom, size_t size, iskra_profile profile);

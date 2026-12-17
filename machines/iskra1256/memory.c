@@ -60,7 +60,7 @@ static unsigned reverse_lane_bits(unsigned x) {
 }
 
 bool iskra_memory_begin(iskra_memory_bus *bus, iskra_memory_request r) {
-  if (bus->pending || r.address >= 2048) return false;
+  if (bus->pending || r.address >= 2048 || r.field>2 || (r.wide && r.field)) return false;
   *bus = (iskra_memory_bus){.request = r, .pending = true};
   return true;
 }
@@ -76,6 +76,8 @@ bool iskra_memory_answer(iskra_memory_bus *bus, iskra_ram *ram) {
   unsigned shift = !r.wide && r.upper ? 8 : 0;
   unsigned mask = r.wide ? 65535 : 255;
   unsigned wr_n = !r.write ? 15 : r.wide ? 0 : r.upper ? 3 : 12;
+  /* Logical low nibble drives the second physical four-bit group. */
+  if (r.write && r.field) wr_n = 15 ^ ((r.field==1 ? 2 : 1) << (shift/4));
   iskra_word in = {reverse_lane_bits((r.data.data & mask) << shift),
                    reverse_lane_bits((r.data.known & mask) << shift)}, out;
   if (!iskra_ram_cycle(ram, xy, cs_n, wr_n, in, &out)) return false;
