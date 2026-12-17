@@ -9,7 +9,19 @@ void iskra_functional_init(iskra_functional *m, const uint8_t *image, const uint
   m->ram_size = 4096;
 }
 
-static bool available(iskra_functional *m, unsigned address) {
+static inline void record(iskra_functional *m, iskra_access_kind kind,
+                          unsigned addr, unsigned value, unsigned mask, bool present) {
+  if (m->observe) {
+    iskra_observation *o = m->observe;
+    o->access[o->count++] = (iskra_access){addr,value,mask,present,kind};
+  }
+}
+
+static bool available(iskra_functional *m, unsigned address, iskra_access_kind kind) {
+  if (m->observe) {
+    bool present = address < 0x4000 && (!m->valid || m->valid[address]);
+    record(m,kind,address,present ? m->image[address] : 0,255,present);
+  }
   if (address < 0x4000 && (!m->valid || m->valid[address])) {
     if (m->reads) m->reads[address] = 1;
     return true;
@@ -32,6 +44,8 @@ static void decimal(iskra_functional *m, bool minus) {
   int carry = (m->acc & 0x80) ? (minus ? -1 : 1) : 0;
   for (unsigned n = 0; n + offset < 8; ++n) {
     unsigned src = m->ram[base + n + offset];
+    record(m,ISKRA_RAM_READ,base+n+offset,src,255,true);
+    record(m,ISKRA_RAM_READ,n,m->ram[n],255,true);
     unsigned result = 0;
     for (unsigned bit = 0; bit <= 4; bit += 4) {
       int digit = (src >> bit) & 15;
@@ -42,6 +56,7 @@ static void decimal(iskra_functional *m, bool minus) {
       else m->w2 = minus ? carry >= 0 : carry > 0;
     }
     m->ram[n] = (uint8_t)result;
+    record(m,ISKRA_RAM_WRITE,n,result,255,true);
   }
   if (minus && base == 16) m->w2 = m->w1;
   m->acc = 0;
@@ -167,20 +182,26 @@ static void memory(iskra_functional *m, unsigned op, unsigned operand) {
   unsigned short_addr = 0x18 | (op & 7);
   if (op == I_ADD_RAM || op == I_STORE_RAM) m->address = operand;
   else if (group == 4 || group == 8 || group == 12) m->address = 0x20 | (op & 15);
-  else if (op & 8) m->address = (m->page << 8) | m->ram[short_addr];
+  else if (op & 8) {
+    record(m,ISKRA_RAM_READ,short_addr,m->ram[short_addr],255,true);
+    m->address = (m->page << 8) | m->ram[short_addr];
+  }
   else m->address = short_addr;
   bool local = m->address < m->ram_size;
   unsigned value = local ? m->ram[m->address] : 0;
   bool nibble = group == 5 || group == 6 || group == 9 || group == 10 ||
                 group == 13 || group == 14;
   unsigned shift = (group & 1) ? 0 : 4;
+  unsigned mask = nibble ? 15u << shift : 255;
   if (op == I_STORE_RAM || op >= I_STORE_B) {
     if (nibble)
       value = (value & ~(15u << shift)) | ((m->acc & 15u) << shift);
     else value = m->acc;
+    record(m,ISKRA_RAM_WRITE,m->address,value,mask,local);
     if (local) m->ram[m->address] = (uint8_t)value;
     m->acc = 0;
   } else {
+    record(m,ISKRA_RAM_READ,m->address,value,mask,local);
     if (nibble) value = (value >> shift) & 15;
     arithmetic(m, value, op >= I_SUB_B && op < I_ADD_B);
   }
@@ -188,11 +209,12 @@ static void memory(iskra_functional *m, unsigned op, unsigned operand) {
 
 iskra_functional_result iskra_functional_step(iskra_functional *m) {
   unsigned pc = m->pc, page = pc & 0x3f00;
-  if (!available(m, pc)) return ISKRA_F_HOLE;
+  if (m->observe) m->observe->count = 0;
+  if (!available(m, pc, ISKRA_FETCH_OP)) return ISKRA_F_HOLE;
   unsigned op = m->image[pc], next = iskra_next(pc, 1), operand = 0;
   iskra_functional_result result = ISKRA_F_STEP;
   if (iskra_operand(op)) {
-    if (!available(m, next)) return ISKRA_F_HOLE;
+    if (!available(m, next, ISKRA_FETCH_ARG)) return ISKRA_F_HOLE;
     operand = m->image[next];
     next = iskra_next(pc, 2);
   }
@@ -211,7 +233,7 @@ iskra_functional_result iskra_functional_step(iskra_functional *m) {
     arithmetic(m, operand, false);
   } else if (op == I_TABLE) {
     unsigned address = page | m->acc;
-    if (!available(m, address)) return ISKRA_F_HOLE;
+    if (!available(m, address, ISKRA_LOOKUP)) return ISKRA_F_HOLE;
     m->acc = m->image[address];
   } else if (op == I_EXCHANGE) {
     m->output = m->acc;
@@ -232,7 +254,7 @@ iskra_functional_result iskra_functional_step(iskra_functional *m) {
     if (op != I_JMP) m->acc = 0;
   } else if (op == I_DISPATCH) {
     unsigned slot = iskra_next(pc, 2 + m->acc);
-    if (!available(m, next) || !available(m, slot)) return ISKRA_F_HOLE;
+    if (!available(m, next, ISKRA_FETCH_ARG) || !available(m, slot, ISKRA_LOOKUP)) return ISKRA_F_HOLE;
     next = (m->image[next] << 8) | m->image[slot];
     m->bank = next & 0x2000;
     m->acc = 0;
@@ -254,6 +276,7 @@ iskra_functional_result iskra_functional_step(iskra_functional *m) {
     if (op < I_SUB_HIGH) {
       /* §1.5: reuse the previous cell number, always on page zero. */
       m->address &= 0xff;
+      record(m,ISKRA_RAM_WRITE,m->address,m->acc,255,true);
       m->ram[m->address] = m->acc;
       m->acc = 0;
     }

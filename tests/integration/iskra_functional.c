@@ -170,7 +170,27 @@ static void acquisition(void) {
   assert(!bus(&m, 11, 34) && !bus(&m, 14, 0));
 }
 
+static void observations(void) {
+  uint8_t rom[16384] = {0xf8,0x58,0x35,0x30,0x10,0x41};
+  iskra_functional m;
+  iskra_observation o;
+  iskra_functional_init(&m,rom,NULL);
+  m.observe=&o;
+  m.page=20;
+  m.ram[24]=0x42;
+  assert(iskra_functional_step(&m)==ISKRA_F_STEP && o.count==3);
+  assert(o.access[1].address==24 && o.access[1].kind==ISKRA_RAM_READ);
+  assert(!o.access[2].present && o.access[2].address==0x1442);
+  assert(iskra_functional_step(&m)==ISKRA_F_STEP && o.count==2);
+  assert(o.access[1].address==0x42 && o.access[1].value==255);
+  assert(iskra_functional_step(&m)==ISKRA_F_STEP && o.count==25);
+  assert(o.access[24].address==7 && o.access[24].kind==ISKRA_RAM_WRITE);
+  assert(iskra_functional_step(&m)==ISKRA_F_STEP && o.count==3);
+  assert(o.access[1].kind==ISKRA_FETCH_ARG && o.access[2].kind==ISKRA_LOOKUP);
+}
+
 int main(void) {
+  observations();
   acquisition();
   display();
   guarded_reads();

@@ -394,6 +394,22 @@ static void constant_test(void) {
 int main(void) {
   constant_test();
   writeback_test();
+  /* Select 6 bias is a profile choice, including the unknown case. */
+  {
+    static const uint8_t trainer[ISKRA_ROM_SIZE]={0xc0,0x25,0x86,0x30,0x16,0x40};
+    iskra_machine cpu;
+    iskra_profile profile={.strict_data=true,.experiment={.writeback=true,.local_cpu_byte=true,
+      .explicit_b=true,.select6={0xd0,0xf0},.released_high=true,
+      .read=ISKRA_READ_PLUS,.group_k=ISKRA_K_PRESET_PLUS}};
+    assert(iskra_machine_init(&cpu,trainer,sizeof trainer,profile));
+    assert(iskra_machine_run(&cpu,100,1)==ISKRA_BREAK);
+    assert(cpu.state.address_latch.value==0xdf && cpu.state.address_latch.known==255);
+    iskra_state saved=iskra_machine_save(&cpu);
+    profile.experiment.select6=(iskra_byte){0};
+    assert(iskra_machine_init(&cpu,trainer,sizeof trainer,profile));
+    assert(!iskra_machine_load(&cpu,&saved));
+    assert(iskra_machine_run(&cpu,100,1)!=ISKRA_BREAK);
+  }
   for (unsigned a = 0; a < 256; ++a) {
     for (unsigned b = 0; b < 256; ++b) {
       iskra_alu_output add = iskra_alu(a, b, 9, false, true);

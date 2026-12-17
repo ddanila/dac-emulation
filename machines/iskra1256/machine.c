@@ -54,6 +54,8 @@ bool iskra_machine_init(iskra_machine *m, const uint8_t *rom, size_t size, iskra
       (profile.experiment.select4.known & 3) ||
       (profile.experiment.select4.value & ~profile.experiment.select4.known) ||
       (unsigned)profile.experiment.read > ISKRA_READ_PLUS ||
+      (profile.experiment.select6.known & 15) ||
+      (profile.experiment.select6.value & ~profile.experiment.select6.known) ||
       (profile.experiment.select5.known & 15) ||
       (profile.experiment.select5.value & ~profile.experiment.select5.known))
     return false;
@@ -99,6 +101,9 @@ bool iskra_machine_load(iskra_machine *m, const iskra_state *s) {
       s->experiment.select4.value != e.select4.value ||
       s->experiment.local_cpu_byte != e.local_cpu_byte ||
       s->experiment.released_high != e.released_high ||
+      s->experiment.explicit_b != e.explicit_b ||
+      s->experiment.select6.value != e.select6.value ||
+      s->experiment.select6.known != e.select6.known ||
       s->experiment.select5.value != e.select5.value ||
       s->experiment.select5.known != e.select5.known ||
       s->commands_n > 0x1ff || (s->memory.answered && !s->memory.pending) ||
@@ -438,8 +443,10 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
         iskra_byte upper = old->experiment.select5;
         buses.m3 = (iskra_byte){(~old->seq.rgm & 7) | upper.value, 15 | upper.known};
       } else if (select == 6) {
-        /* D1..4 pin 13, assuming high on the unused upper inputs. */
-        buses.m3 = (iskra_byte){(uint8_t)~old->seq.rgm | 0xf0, 255};
+        /* D1..4 pin 13. Upper drivers unresolved on this slice. */
+        iskra_byte upper = old->experiment.explicit_b ? old->experiment.select6 :
+                           (iskra_byte){0xf0,0xf0};
+        buses.m3 = (iskra_byte){(~old->seq.rgm & 15) | upper.value, 15 | upper.known};
       } else return ISKRA_NEED_MUX;
       next.route = iskra_route_bus(old->commands_n, buses);
       next.ao_n = next.route.m1;

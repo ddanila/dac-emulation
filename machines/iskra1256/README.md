@@ -161,3 +161,16 @@ channel 1 or 2 (32 or 33) and rewinds that block. Commands 12 and 14
 consume one byte each. This models the bus traffic for the 1988 two-channel
 acquisition routine. Other ranges, channels, conversion and timing remain
 unsupported. Leave `adc` null for a machine without the interface.
+
+### Instruction observations and address experiments
+
+Set the optional functional CPU `observe` pointer to caller-owned storage
+after initialization. Each step replaces its ordered logical access list.
+A blocked or faulting step can contain reads without retiring. Compare the
+instruction counter before recording a completed instruction. The byte mask
+identifies the selected bits and present distinguishes timeouts and holes.
+
+For select 6, `explicit_b` enables a raw upper-nibble value and known mask.
+The old experiment assumes high levels. The manual-compatible hypothesis
+uses D0/F0 for select 6 and E0/F0 for select 5. Neither determines the
+physical connection of unresolved inputs.

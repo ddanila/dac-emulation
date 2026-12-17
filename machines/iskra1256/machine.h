@@ -34,6 +34,10 @@ typedef enum {
 typedef struct {
   bool local_cpu_byte; /* P2 low bus only, no DMA */
   bool released_high; /* extend confirmed P2 pulls to all RSO pins */
+  /* Candidate select 6 upper inputs. Default retains the old high bias.
+   * Set explicit_b with a zero known mask to propagate unresolved pins. */
+  bool explicit_b;
+  iskra_byte select6;
   iskra_byte select5; /* raw D5..8 pin 14 levels, bits 4..7 */
   iskra_read_trial read;
   iskra_byte select4; /* D3..8 pin 15, raw bits 2..7 */

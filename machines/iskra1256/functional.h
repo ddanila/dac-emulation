@@ -21,6 +21,21 @@ typedef struct {
   bool active;
 } iskra_adc;
 
+/* Optional per-step logical accesses in execution order. The largest
+ * operation is a decimal instruction with 8 pairs of reads and 8 writes. */
+typedef enum { ISKRA_FETCH_OP, ISKRA_FETCH_ARG, ISKRA_LOOKUP,
+               ISKRA_RAM_READ, ISKRA_RAM_WRITE } iskra_access_kind;
+typedef struct {
+  uint16_t address;
+  uint8_t value, mask;
+  bool present;
+  iskra_access_kind kind;
+} iskra_access;
+typedef struct {
+  unsigned count;
+  iskra_access access[25];
+} iskra_observation;
+
 /* Instruction-level П7 experiment. Image and optional byte-validity map
  * are supplied by the caller and must each cover 0x4000 reader bytes. */
 typedef struct {
@@ -28,6 +43,7 @@ typedef struct {
   /* Optional caller-owned 0x4000-byte read map. Set after init.
    * Each successful opcode, operand or table read marks its byte. */
   uint8_t *reads;
+  iskra_observation *observe;
   iskra_tape *tape;
   iskra_adc *adc;
   uint32_t ram_size;
