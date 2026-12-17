@@ -229,3 +229,18 @@ offline waveform experiments.
 `crb.h` maps asserted tracks to bits using 3.060.048 ТО table 3.
 The nine slots of §3.21.1 are interpreted as eight data bits and parity.
 Both bit order and parity are selectable. Hardware interchange is unverified.
+
+### Symbolic assembly
+
+`iskra_assemble_ram` accepts a caller-owned assembly result, a single expanded
+source string, wrap and experimental flags, and a RAM size in bytes.
+`iskra_assemble_mode` defaults to 4 KiB. Allocate the result outside small
+thread stacks. Inspect it only on success, except for the first error,
+line and column. Symbol types distinguish ROM labels, constants, register
+aliases and RAM reservations. Register values are their physical RAM
+addresses. The instruction array gives the width at each opcode start,
+and origin records the enclosing .org for each emitted byte.
+
+The project layer in [Iskra research](https://github.com/ddanila/iskra-1256/blob/main/docs/assembly.md)
+handles files, macro expansion, formatting and multi-diagnostic analysis.
+The C API performs no file access and emits no implicit machine instructions.
