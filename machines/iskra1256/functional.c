@@ -103,6 +103,25 @@ static uint8_t cassette(iskra_tape *t, unsigned cmd, uint8_t out, uint8_t *in) {
   return 2;
 }
 
+/* Germanenko and Minkov, Fig. 2. Only the two captured blocks on
+ * the 5 V range are available. No pacing, interrupts or conversion. */
+static uint8_t adc_command(iskra_adc *a, unsigned cmd, uint8_t out, uint8_t *in) {
+  *in = 0;
+  if (cmd == 0) return 2;
+  if (cmd == 11) {
+    a->active = out == 32 || out == 33;
+    if (!a->active) return 0;
+    a->channel = out - 32;
+    a->offset = 0;
+    return 2;
+  }
+  if ((cmd == 12 || cmd == 14) && a->active && a->offset < sizeof a->bytes[0]) {
+    *in = a->bytes[a->channel][a->offset++];
+    return 2;
+  }
+  return 0;
+}
+
 static iskra_functional_result command(iskra_functional *m) {
   unsigned cmd = m->acc;
   if (cmd == 13) m->polled = false;
@@ -119,7 +138,9 @@ static iskra_functional_result command(iskra_functional *m) {
   if (m->device == 1 && cmd == 4 && reply.status == 1) return ISKRA_F_WAIT;
   m->w1 = true;
   m->w2 = false;
-  if (m->tape && (m->device & 127) == 8) {
+  if (m->adc && m->device == 32) {
+    m->acc = adc_command(m->adc, cmd, m->output, &m->input);
+  } else if (m->tape && (m->device & 127) == 8) {
     m->input = 0;
     m->acc = cassette(m->tape, cmd, m->output, &m->input);
   } else if (m->printer && m->device == 12) {

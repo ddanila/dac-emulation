@@ -14,6 +14,13 @@ typedef struct {
   bool writing, reading;
 } iskra_tape;
 
+/* Optional two-channel capture replay, 512 bytes per channel. */
+typedef struct {
+  uint8_t bytes[2][512];
+  unsigned channel, offset;
+  bool active;
+} iskra_adc;
+
 /* Instruction-level П7 experiment. Image and optional byte-validity map
  * are supplied by the caller and must each cover 0x4000 reader bytes. */
 typedef struct {
@@ -22,6 +29,7 @@ typedef struct {
    * Each successful opcode, operand or table read marks its byte. */
   uint8_t *reads;
   iskra_tape *tape;
+  iskra_adc *adc;
   uint32_t ram_size;
   uint8_t ram[65536], acc, page, sp, device, output, input;
   uint16_t pc, bank, address, stack[16], written, fault;

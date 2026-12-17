@@ -154,3 +154,10 @@ Set `printer` to attach a ready text printer at device 12. On
 `ISKRA_F_PRINT`, consume `output` as one byte and resume execution.
 The model accepts beginning, continuation and end commands from the ROM
 without simulating mechanical timing or paper sensors.
+
+Device 32 accepts an optional zero-initialized `iskra_adc` with two
+caller-supplied 512-byte buffers. Command 11 selects the ±5 V input on
+channel 1 or 2 (32 or 33) and rewinds that block. Commands 12 and 14
+consume one byte each. This models the bus traffic for the 1988 two-channel
+acquisition routine. Other ranges, channels, conversion and timing remain
+unsupported. Leave `adc` null for a machine without the interface.

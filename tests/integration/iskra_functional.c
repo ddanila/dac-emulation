@@ -58,7 +58,39 @@ static void display(void) {
   assert(s.width==64 && s.height==16);
 }
 
+static unsigned bus(iskra_functional *m, unsigned cmd, unsigned data) {
+  m->pc = 0;
+  m->acc = cmd;
+  m->output = data;
+  assert(iskra_functional_step(m) == ISKRA_F_STEP);
+  return m->acc;
+}
+
+static void acquisition(void) {
+  uint8_t rom[16384] = {0x29};
+  iskra_functional m;
+  iskra_functional_init(&m, rom, NULL);
+  assert(!bus(&m, 0, 32));
+  iskra_adc a = {0};
+  m.adc = &a;
+  assert(bus(&m, 0, 32) == 2);
+  assert(!bus(&m, 12, 0));
+  for (unsigned c = 0; c < 2; ++c) {
+    assert(bus(&m, 11, 32+c) == 2);
+    assert(bus(&m, 0, 32) == 2);
+    for (unsigned i = 0; i < 512; ++i) {
+      a.bytes[c][i] = (uint8_t)(i+c);
+      assert(bus(&m, i%2 ? 14 : 12, 0) == 2);
+      assert(m.input == (uint8_t)(i+c));
+    }
+    assert(!bus(&m, 12, 0));
+  }
+  assert(bus(&m, 11, 32) == 2 && bus(&m, 12, 0) == 2 && m.input == 0);
+  assert(!bus(&m, 11, 34) && !bus(&m, 14, 0));
+}
+
 int main(void) {
+  acquisition();
   display();
   guarded_reads();
   decimal_call();
