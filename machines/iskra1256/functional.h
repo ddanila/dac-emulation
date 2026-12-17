@@ -4,6 +4,16 @@
 #include "keyboard.h"
 #include <stddef.h>
 
+/* Logical 005-33 media. Caller supplies capacity bytes of storage.
+ * Length and position count bytes in complete 256-byte zones. */
+typedef struct {
+  uint8_t *data;
+  size_t capacity, length, position;
+  unsigned offset;
+  uint8_t buffer[256], status;
+  bool writing, reading;
+} iskra_tape;
+
 /* Instruction-level П7 experiment. Image and optional byte-validity map
  * are supplied by the caller and must each cover 0x4000 reader bytes. */
 typedef struct {
@@ -11,7 +21,9 @@ typedef struct {
   /* Optional caller-owned 0x4000-byte read map. Set after init.
    * Each successful opcode, operand or table read marks its byte. */
   uint8_t *reads;
-  uint8_t ram[4096], acc, page, sp, device, output, input;
+  iskra_tape *tape;
+  uint32_t ram_size;
+  uint8_t ram[65536], acc, page, sp, device, output, input;
   uint16_t pc, bank, address, stack[16], written, fault;
   bool w1, w2, polled;
   iskra_keyboard keys;

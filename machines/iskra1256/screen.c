@@ -21,6 +21,7 @@ static void down(iskra_screen *s) {
 /* Control assignments inferred from editor sequences and Д15 test 6. */
 void iskra_screen_write(iskra_screen *s, uint8_t byte) {
   switch (byte) {
+    case 1: s->x = s->y = 0; break;
     case 3: clear(s); break;
     case 7: ++s->bells; break;
     case 8:
@@ -43,7 +44,7 @@ void iskra_screen_write(iskra_screen *s, uint8_t byte) {
       clear(s);
       break;
     default:
-      if (byte >= 32) {
+      if (byte >= 32 || byte == 0x19) {
         /* Firmware also sends LF/CR after a full row. Defer wrapping
          * until another character arrives to avoid a second advance. */
         if (s->x == s->width) { s->x = 0; down(s); }

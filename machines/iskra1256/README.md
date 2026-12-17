@@ -136,3 +136,16 @@ local selection, in 16-bit word coordinates. Begin holds a request,
 answer commits it once and release ends the exchange. Byte transfers
 use the low eight bus bits even for the upper half of the addressed word.
 The standalone bus API also accepts externally driven requests.
+
+## Functional model
+
+The instruction-level model starts with 4096 bytes of visible RAM. Set
+`ram_size` before boot for larger configurations (up to 65536 bytes).
+The separate circuit model retains the local 4 KiB board.
+
+Attach a zero-initialized `iskra_tape` with caller-owned storage and
+capacity to enable device 8/136. The backing store holds complete 256-byte
+zones in traversal order. The ROM supplies the file framing. The model
+supports sequential transfers and F04 winding. Its instantaneous status
+transitions are inferred from the ROM. Physical two-track recording,
+transport timing, write protection and arbitrary seeking remain open.

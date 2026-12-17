@@ -1,7 +1,11 @@
 #include "functional.h"
+#include <string.h>
 
 void iskra_functional_init(iskra_functional *m, const uint8_t *image, const uint8_t *valid) {
-  *m = (iskra_functional){.image=image, .valid=valid};
+  memset(m, 0, sizeof *m);
+  m->image = image;
+  m->valid = valid;
+  m->ram_size = 4096;
 }
 
 static bool available(iskra_functional *m, unsigned address) {
@@ -42,6 +46,63 @@ static void decimal(iskra_functional *m, bool minus) {
   m->acc = 0;
 }
 
+/* Instantaneous bus replies inferred from ROM 320C, 3285, 3300.
+ * A short write never replaces a zone. The firmware does its own file
+ * framing, name search and program compilation. */
+static uint8_t cassette(iskra_tape *t, unsigned cmd, uint8_t out, uint8_t *in) {
+  if (!t->data || t->position > t->length || t->length > t->capacity ||
+      (t->position | t->length) % 256) return 0;
+  switch (cmd) {
+  case 0: break;
+  case 1: t->writing = t->reading = false; t->status = 1; break;
+  case 4: return t->reading && t->offset == 256 ? 1 : 2;
+  case 11:
+    switch (out) {
+    case 0: case 8: t->writing = t->reading = false; break;
+    case 4: case 12: break;
+    case 14: case 15:
+      t->writing = t->reading = false;
+      t->position = out == 15 ? 0 : t->length;
+      break;
+    default: return 0;
+    }
+    t->status = out == 4 ? 9 : 1;
+    break;
+  case 15: *in = t->status ? t->status : 1; break;
+  case 8: case 9:
+    if (cmd == 8) {
+      if (t->capacity - t->position < 256) return 0;
+      t->reading = false;
+      t->writing = true;
+      t->offset = 0;
+    }
+    if (!t->writing || t->offset >= 256) return 0;
+    t->buffer[t->offset++] = out;
+    if (t->offset == 256) {
+      memcpy(t->data + t->position, t->buffer, 256);
+      t->position += 256;
+      if (t->length < t->position) t->length = t->position;
+      t->writing = false;
+    }
+    t->status = 1;
+    break;
+  case 12:
+    if (t->position == t->length) return 0;
+    t->offset = 0;
+    t->reading = true;
+    t->writing = false;
+    break;
+  case 13:
+    if (!t->reading) return 0;
+    if (t->offset >= 256) { t->status = 9; return 1; }
+    *in = t->data[t->position + t->offset++];
+    if (t->offset == 256) t->position += 256;
+    break;
+  default: return 0;
+  }
+  return 2;
+}
+
 static iskra_functional_result command(iskra_functional *m) {
   unsigned cmd = m->acc;
   if (cmd == 13) m->polled = false;
@@ -58,7 +119,10 @@ static iskra_functional_result command(iskra_functional *m) {
   if (m->device == 1 && cmd == 4 && reply.status == 1) return ISKRA_F_WAIT;
   m->w1 = true;
   m->w2 = false;
-  if (m->device == 5) {
+  if (m->tape && (m->device & 127) == 8) {
+    m->input = 0;
+    m->acc = cassette(m->tape, cmd, m->output, &m->input);
+  } else if (m->device == 5) {
     m->acc = 2;
     if (cmd == 9) return ISKRA_F_DISPLAY;
   } else {
@@ -75,7 +139,7 @@ static void memory(iskra_functional *m, unsigned op, unsigned operand) {
   else if (group == 4 || group == 8 || group == 12) m->address = 0x20 | (op & 15);
   else if (op & 8) m->address = (m->page << 8) | m->ram[short_addr];
   else m->address = short_addr;
-  bool local = m->address < sizeof m->ram;
+  bool local = m->address < m->ram_size;
   unsigned value = local ? m->ram[m->address] : 0;
   bool nibble = group == 5 || group == 6 || group == 9 || group == 10 ||
                 group == 13 || group == 14;
@@ -158,7 +222,7 @@ iskra_functional_result iskra_functional_step(iskra_functional *m) {
   } else if ((op & 0xf8) == 0x58 || (op & 0xf8) == 0x68) {
     arithmetic(m, 1 + (op & 3), !(op & 4));
     if (op < 0x60) {
-      if (m->address < sizeof m->ram) m->ram[m->address] = m->acc;
+      if (m->address < m->ram_size) m->ram[m->address] = m->acc;
       m->acc = 0;
     }
   } else if (op == 0x24 || op == 0x25 || op >= 0x40) {
