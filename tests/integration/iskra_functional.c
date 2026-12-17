@@ -189,7 +189,47 @@ static void observations(void) {
   assert(o.access[1].kind==ISKRA_FETCH_ARG && o.access[2].kind==ISKRA_LOOKUP);
 }
 
+static void cassette_test(void) {
+  uint8_t bytes[256]={0}, input=0;
+  iskra_transport d={0};
+  iskra_tape t={.data=bytes,.capacity=256,.drive=&d};
+  assert(!iskra_tape_command(&t,8,7,&input));
+  d.inserted=true;
+  assert(iskra_transport_move(&d,ISKRA_REVERSE,0));
+  iskra_transport_advance(&d,39999);
+  assert(!iskra_transport_ready(&d));
+  iskra_transport_advance(&d,1);
+  assert(iskra_transport_ready(&d));
+  assert(iskra_transport_move(&d,ISKRA_STOP,0));
+  iskra_transport_advance(&d,20000);
+  d.protected_media=true;
+  assert(!iskra_tape_command(&t,8,7,&input));
+  d.protected_media=false;
+  assert(iskra_tape_command(&t,8,7,&input)==2);
+  assert(iskra_tape_command(&t,1,0,&input)==2 && !t.length && !bytes[0]);
+  uint64_t before=d.elapsed_us;
+  for(unsigned i=0;i<256;i++) assert(iskra_tape_command(&t,i ? 9 : 8,i,&input)==2);
+  assert(d.elapsed_us-before==1340500 && iskra_tape_eot(&t));
+  assert(!iskra_tape_command(&t,12,0,&input));
+  assert(iskra_tape_command(&t,11,15,&input)==2 && iskra_tape_bot(&t));
+  assert(iskra_tape_command(&t,12,0,&input)==2);
+  for(unsigned i=0;i<256;i++) assert(iskra_tape_command(&t,13,0,&input)==2 && input==i);
+  assert(iskra_tape_command(&t,11,14,&input)==2 && iskra_tape_eot(&t));
+  for(unsigned i=0;i<1024;i++) {
+    iskra_crb_format fmt={i&256,i&512};
+    uint8_t cells[10], byte;
+    iskra_crb_encode(fmt,i,cells);
+    assert(iskra_crb_decode(fmt,cells,&byte) && byte==(i&255));
+    for(unsigned k=0;k<10;k++) {
+      cells[k]^=3;
+      assert(!iskra_crb_decode(fmt,cells,&byte));
+      cells[k]^=3;
+    }
+  }
+}
+
 int main(void) {
+  cassette_test();
   observations();
   acquisition();
   display();

@@ -213,3 +213,19 @@ the strict retirement profile permits the captured byte to drive its
 normal decoder lines without experimental input checks. Missing bus
 controls still stop execution. Never load a probe snapshot into a normal
 profile.
+
+### 005-33 cassette
+
+`iskra_tape_command` supplies the firmware-facing device 8/136 service.
+With no drive attached, the existing instantaneous TAP behavior applies.
+An attached `iskra_transport` records motion delays on its own virtual
+microsecond clock. Insert a cassette explicitly. A low-level caller can
+issue motion and advance time while testing readiness. The synchronous
+command adapter waits on that clock without changing CPU pacing. BOT and
+EOT are logical media boundaries. The 10× winding speed and ten slots
+per byte are experimental. Speed tolerances and channel skew apply to
+offline waveform experiments.
+
+`crb.h` maps asserted tracks to bits using 3.060.048 ТО table 3.
+The nine slots of §3.21.1 are interpreted as eight data bits and parity.
+Both bit order and parity are selectable. Hardware interchange is unverified.

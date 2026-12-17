@@ -4,15 +4,7 @@
 #include "keyboard.h"
 #include <stddef.h>
 
-/* Logical 005-33 media. Caller supplies capacity bytes of storage.
- * Length and position count bytes in complete 256-byte zones. */
-typedef struct {
-  uint8_t *data;
-  size_t capacity, length, position;
-  unsigned offset;
-  uint8_t buffer[256], status;
-  bool writing, reading;
-} iskra_tape;
+#include "cassette.h"
 
 /* Optional two-channel capture replay, 512 bytes per channel. */
 typedef struct {

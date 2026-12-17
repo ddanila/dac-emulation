@@ -62,63 +62,6 @@ static void decimal(iskra_functional *m, bool minus) {
   m->acc = 0;
 }
 
-/* Instantaneous bus replies inferred from ROM 320C, 3285, 3300.
- * A short write never replaces a zone. The firmware does its own file
- * framing, name search and program compilation. */
-static uint8_t cassette(iskra_tape *t, unsigned cmd, uint8_t out, uint8_t *in) {
-  if (!t->data || t->position > t->length || t->length > t->capacity ||
-      (t->position | t->length) % 256) return 0;
-  switch (cmd) {
-  case 0: break;
-  case 1: t->writing = t->reading = false; t->status = 1; break;
-  case 4: return t->reading && t->offset == 256 ? 1 : 2;
-  case 11:
-    switch (out) {
-    case 0: case 8: t->writing = t->reading = false; break;
-    case 4: case 12: break;
-    case 14: case 15:
-      t->writing = t->reading = false;
-      t->position = out == 15 ? 0 : t->length;
-      break;
-    default: return 0;
-    }
-    t->status = out == 4 ? 9 : 1;
-    break;
-  case 15: *in = t->status ? t->status : 1; break;
-  case 8: case 9:
-    if (cmd == 8) {
-      if (t->capacity - t->position < 256) return 0;
-      t->reading = false;
-      t->writing = true;
-      t->offset = 0;
-    }
-    if (!t->writing || t->offset >= 256) return 0;
-    t->buffer[t->offset++] = out;
-    if (t->offset == 256) {
-      memcpy(t->data + t->position, t->buffer, 256);
-      t->position += 256;
-      if (t->length < t->position) t->length = t->position;
-      t->writing = false;
-    }
-    t->status = 1;
-    break;
-  case 12:
-    if (t->position == t->length) return 0;
-    t->offset = 0;
-    t->reading = true;
-    t->writing = false;
-    break;
-  case 13:
-    if (!t->reading) return 0;
-    if (t->offset >= 256) { t->status = 9; return 1; }
-    *in = t->data[t->position + t->offset++];
-    if (t->offset == 256) t->position += 256;
-    break;
-  default: return 0;
-  }
-  return 2;
-}
-
 /* Germanenko and Minkov, Fig. 2. Only the two captured blocks on
  * the 5 V range are available. No pacing, interrupts or conversion. */
 static uint8_t adc_command(iskra_adc *a, unsigned cmd, uint8_t out, uint8_t *in) {
@@ -158,7 +101,7 @@ static iskra_functional_result command(iskra_functional *m) {
     m->acc = adc_command(m->adc, cmd, m->output, &m->input);
   } else if (m->tape && (m->device & 127) == 8) {
     m->input = 0;
-    m->acc = cassette(m->tape, cmd, m->output, &m->input);
+    m->acc = iskra_tape_command(m->tape, cmd, m->output, &m->input);
   } else if (m->printer && m->device == 12) {
     /* §5.10.5, ROM 3125/3148. Ready immediately. A one-byte
      * transmission uses the final-byte command on its own. */
