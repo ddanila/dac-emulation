@@ -315,6 +315,29 @@ static void control_test(iskra_machine *m) {
   iskra_machine_power(m);
 }
 
+static void flag_trials(void) {
+  /* Write 1 to 66, SUBK 1 from zero, then ADD [66] and BW2. */
+  static const uint8_t image[ISKRA_ROM_SIZE]={0x23,1,0x25,0x66,0x68,0x24,0x66,0x2e,0x10};
+  iskra_machine m;
+  iskra_profile p={.strict_data=true,.experiment={.writeback=true,.local_cpu_byte=true,
+    .select4={252,252},.released_high=true,.read=ISKRA_READ_PLUS,.group_k=ISKRA_K_PRESET_PLUS}};
+  for (int i=0;i<4;i++) {
+    p.experiment.read_w=i&1;
+    p.experiment.arithmetic_c4=i&2;
+    assert(iskra_machine_init(&m,image,sizeof image,p));
+    assert(iskra_machine_run(&m,200,7)==ISKRA_BREAK);
+    assert(m.state.regs.rgcm.value==255);
+    assert(m.state.regs.w1==(i==3 ? ISKRA_HIGH : ISKRA_LOW));
+    assert(m.state.regs.w2==(i&1 ? ISKRA_HIGH : ISKRA_LOW));
+    iskra_state saved=iskra_machine_save(&m);
+    saved.experiment.read_w=!saved.experiment.read_w;
+    assert(!iskra_machine_load(&m,&saved));
+    assert(iskra_machine_run(&m,100,i&1 ? 16 : 9)==ISKRA_BREAK);
+  }
+  p.experiment.read=ISKRA_READ_IDLE;
+  assert(!iskra_machine_init(&m,image,sizeof image,p));
+}
+
 static void writeback_test(void) {
   /* Store 0x41 in a short cell, decrement in place, store through the
    * pointer on page 2 and read back. Then probe an absent high page. */
@@ -393,6 +416,7 @@ static void constant_test(void) {
 
 int main(void) {
   constant_test();
+  flag_trials();
   writeback_test();
   /* Select 6 bias is a profile choice, including the unknown case. */
   {

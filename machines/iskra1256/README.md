@@ -174,3 +174,10 @@ For select 6, `explicit_b` enables a raw upper-nibble value and known mask.
 The old experiment assumes high levels. The manual-compatible hypothesis
 uses D0/F0 for select 6 and E0/F0 for select 5. Neither determines the
 physical connection of unresolved inputs.
+
+Two independent, default-off edge model trials distinguish flag data from
+clock enable. `arithmetic_c4` passes the sampled low carry to W1 on
+arithmetic commits. `read_w` clocks both flags with ACC after the final
+RNO read and requires `ISKRA_READ_PLUS`. The two options are checked on
+snapshot restore. Neither changes the functional interpreter. The trials
+model settled values outside IV.t2. Physical clock timing remains open.

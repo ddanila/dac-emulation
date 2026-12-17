@@ -43,6 +43,9 @@ typedef struct {
   iskra_byte select4; /* D3..8 pin 15, raw bits 2..7 */
   iskra_k_trial group_k;
   /* Candidate P4/P5 writeback and address sequencing. */
+  /* Independent trials for P3 D14.1 and the post-RNO W clock.
+   * Neither is implied by accumulator writeback. */
+  bool arithmetic_c4, read_w;
   bool writeback;
   bool empty_expansion; /* released data pins and timeout outside local RAM */
 } iskra_experiment;

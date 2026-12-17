@@ -47,6 +47,7 @@ void iskra_machine_power(iskra_machine *m) {
 
 bool iskra_machine_init(iskra_machine *m, const uint8_t *rom, size_t size, iskra_profile profile) {
   if (!m || !rom || size != ISKRA_ROM_SIZE ||
+      (profile.experiment.read_w && profile.experiment.read != ISKRA_READ_PLUS) ||
       (profile.experiment.empty_expansion && !profile.experiment.writeback) ||
       (profile.experiment.writeback && (!profile.experiment.local_cpu_byte ||
         !profile.experiment.group_k || !profile.experiment.read)) ||
@@ -95,6 +96,8 @@ bool iskra_machine_load(iskra_machine *m, const iskra_state *s) {
   iskra_experiment e = m->profile.experiment;
   if (!s || s->experiment.read != e.read ||
       s->experiment.group_k != e.group_k ||
+      s->experiment.arithmetic_c4 != e.arithmetic_c4 ||
+      s->experiment.read_w != e.read_w ||
       s->experiment.writeback != e.writeback ||
       s->experiment.empty_expansion != e.empty_expansion ||
       s->experiment.select4.known != e.select4.known ||
@@ -293,6 +296,15 @@ static iskra_result service_call(iskra_state *s) {
   return ISKRA_PROGRESS;
 }
 
+/* Candidate settled arithmetic edge outside IV.t2. D1.3 inverts 106.
+ * With comparison disabled, the D14.1/D11 path can pass net 03.
+ * Keep the old isolated f0 experiment when that term is unqualified. */
+static void commit_bus(iskra_state *s, iskra_datapath bus, bool clock_w, bool avdc) {
+  iskra_p3_write(&s->regs, bus, true, clock_w, avdc);
+  if (clock_w && !avdc && s->experiment.arithmetic_c4)
+    s->regs.w1 = bus.c4_n;
+}
+
 iskra_result iskra_machine_tick(iskra_machine *m) {
   const iskra_state *old = &m->state;
   if (old->reset) return ISKRA_HELD_RESET;
@@ -314,7 +326,7 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
     s->route = iskra_route_bus(0x1ff ^ ISKRA_RNO_N, (iskra_sources){.rno=s->p2.rno});
     unsigned pins = s->experiment.read == ISKRA_READ_PLUS ? 0x3d : 0x3f;
     s->sample = iskra_p3(s->regs, pins, s->route.p3_select, s->route.m1, (iskra_byte){0});
-    iskra_p3_write(&s->regs, s->sample, true, false, false);
+    commit_bus(s, s->sample, s->experiment.read_w, false);
     s->read_unrouted = false;
     s->events = ISKRA_EV_READ_ACC;
     ++s->edges;
@@ -362,12 +374,12 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
   }
   if (old->sampled && fc && k_trial && (lines & 2)) {
     /* Candidate P4 D26/D29 and D18.3 release, AVDC inactive. */
-    iskra_p3_write(&next.regs, old->sample, true, true, false);
+    commit_bus(&next, old->sample, true, false);
     events |= ISKRA_EV_WRITE;
   }
   if (old->sampled && fc && c.literal && (lines & 16)) {
     /* P4 D26/D29 and D18.3 release together at the end of f0. */
-    iskra_p3_write(&next.regs, old->sample, true, true, old->seq.rgm != 0x23);
+    commit_bus(&next, old->sample, true, old->seq.rgm != 0x23);
     events |= ISKRA_EV_WRITE;
   }
   if (capture_due(old)) {
