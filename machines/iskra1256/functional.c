@@ -122,6 +122,14 @@ static iskra_functional_result command(iskra_functional *m) {
   if (m->tape && (m->device & 127) == 8) {
     m->input = 0;
     m->acc = cassette(m->tape, cmd, m->output, &m->input);
+  } else if (m->printer && m->device == 12) {
+    /* §5.10.5, ROM 3125/3148. Ready immediately. A one-byte
+     * transmission uses the final-byte command on its own. */
+    m->acc = cmd == 0 || cmd == 4 ? 2 : 0;
+    if (cmd >= 8 && cmd <= 10) {
+      m->acc = 2;
+      return ISKRA_F_PRINT;
+    }
   } else if (m->device == 5) {
     m->acc = 2;
     if (cmd == 9) return ISKRA_F_DISPLAY;

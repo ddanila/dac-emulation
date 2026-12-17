@@ -25,19 +25,19 @@ typedef struct {
   uint32_t ram_size;
   uint8_t ram[65536], acc, page, sp, device, output, input;
   uint16_t pc, bank, address, stack[16], written, fault;
-  bool w1, w2, polled;
+  bool w1, w2, polled, printer;
   iskra_keyboard keys;
   uint64_t instructions;
 } iskra_functional;
 
 typedef enum {
   ISKRA_F_STEP, ISKRA_F_WAIT, ISKRA_F_DISPLAY, ISKRA_F_HOLE,
-  ISKRA_F_OPCODE, ISKRA_F_STACK, ISKRA_F_LIMIT
+  ISKRA_F_OPCODE, ISKRA_F_STACK, ISKRA_F_LIMIT, ISKRA_F_PRINT
 } iskra_functional_result;
 
 void iskra_functional_init(iskra_functional *, const uint8_t *image, const uint8_t *valid);
 iskra_functional_result iskra_functional_step(iskra_functional *);
-/* Stop on a display byte (output), keyboard wait, fault or budget. */
+/* Stop on a display or printer byte (output), keyboard wait, fault or budget. */
 iskra_functional_result iskra_functional_run(iskra_functional *, size_t budget);
 
 #endif

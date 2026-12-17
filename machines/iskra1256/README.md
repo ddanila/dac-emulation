@@ -149,3 +149,8 @@ zones in traversal order. The ROM supplies the file framing. The model
 supports sequential transfers and F04 winding. Its instantaneous status
 transitions are inferred from the ROM. Physical two-track recording,
 transport timing, write protection and arbitrary seeking remain open.
+
+Set `printer` to attach a ready text printer at device 12. On
+`ISKRA_F_PRINT`, consume `output` as one byte and resume execution.
+The model accepts beginning, continuation and end commands from the ROM
+without simulating mechanical timing or paper sensors.
