@@ -21,6 +21,8 @@ static void entry(iskra_machine *m, bool key) {
   m->state.seq.usp_valid = true; /* P6 D31.2 clear */
   m->state.timer = (iskra_timing){0};
   m->state.events = 0;
+  m->state.bcd = (iskra_decimal){0};
+  m->state.second_bank = false;
   m->state.io=(iskra_io_port){0};
   m->state.saved_ap=m->state.page_operand=0;
   m->state.index_n=(iskra_byte){0};
@@ -105,6 +107,10 @@ bool iskra_machine_load(iskra_machine *m, const iskra_state *s) {
       s->experiment.subtract != e.subtract || s->experiment.fields != e.fields ||
       s->experiment.indexed_rom != e.indexed_rom || s->experiment.retire != e.retire ||
       s->experiment.peripheral != e.peripheral ||
+      s->experiment.expansion != e.expansion || s->experiment.decimal != e.decimal ||
+      (s->second_bank && !e.expansion) ||
+      (s->bcd.phase && (!e.decimal || s->bcd.phase>5 || s->bcd.dst>7 ||
+        s->bcd.src<8 || s->bcd.src>23 || s->cpu_call || s->io.pending)) ||
       (s->io.pending && (!e.peripheral || s->cpu_call || s->reset)) ||
       s->memory.request.field>2 || (s->memory.request.field && (!e.fields || s->memory.request.wide)) ||
       s->experiment.writeback != e.writeback ||
@@ -194,7 +200,10 @@ static controls decode(uint8_t byte, iskra_experiment e) {
   }
   if (iskra_cycle_pin(byte) || (c.field && c.indirect)) c.pins |= ISKRA_P3_105;
   if (!c.pk) c.pins |= ISKRA_P3_227;
-  if (c.arithmetic) c.pins |= ISKRA_P3_231;
+  if (c.arithmetic) {
+    c.pins |= ISKRA_P3_231;
+    if (e.decimal) c.pins &= ~ISKRA_P3_105;
+  }
   return c;
 }
 
@@ -255,8 +264,9 @@ iskra_memory_controls iskra_machine_memory_controls(const iskra_state *s) {
   if (s->rso_enable == ISKRA_X) pulls = 0;
   p.resolved_n = iskra_resolve_pins(source, p.drive, pulls, 0);
   bool mixed = s->experiment.local_cpu_byte && (s->amp_high_n.known || s->upper_n || s->wide_n);
+  unsigned range_mask=s->experiment.expansion ? 0xe000 : 0xf000;
   p.eligible = !mixed && p.write && p.wide_n == ISKRA_HIGH && p.resolved_n.known == 0xffff &&
-               (p.resolved_n.data & 0xf000) == 0xf000;
+               (p.resolved_n.data & range_mask)==range_mask;
   return p;
 }
 
@@ -280,6 +290,7 @@ static bool start_call(iskra_state *s) {
     return true;
   }
   unsigned address;
+  s->second_bank=false;
   iskra_level upper = s->upper_n;
   if (s->amp_high_n.known || upper) {
     /* Legacy settled word-coordinate fixture. Never mix a partial
@@ -291,6 +302,8 @@ static bool start_call(iskra_state *s) {
     if (!p.eligible) return false;
     upper = (p.resolved_n.data & 1) ? ISKRA_HIGH : ISKRA_LOW;
     address = (p.resolved_n.data ^ 0xffff) >> 1;
+    s->second_bank = address>=2048;
+    address &= 2047;
   }
   iskra_word raw = iskra_p2_output(s->p2);
   iskra_memory_request request = {
@@ -316,7 +329,7 @@ static iskra_result service_call(iskra_state *s) {
   iskra_memory_bus *bus = &s->memory;
   if (!bus->answered) {
     if (!s->memory_ready) return ISKRA_MEMORY_WAIT;
-    if (!iskra_memory_answer(bus, &s->ram)) return ISKRA_NEED_MEMORY_CONTROL;
+    if (!iskra_memory_answer(bus, s->second_bank ? &s->expansion : &s->ram)) return ISKRA_NEED_MEMORY_CONTROL;
     s->events = ISKRA_EV_ANSWER;
   } else if (!s->call_withdrawn) {
     if (!bus->request.write) {
@@ -395,10 +408,64 @@ static bool unlisted(uint8_t op) {
          op==0x37 || op==0x38 || op==0x3a || (op>=0x3c && op<=0x3e);
 }
 
+/* §1.10: transaction-level candidate. Hold the period counter while the
+ * two reads, two P3 digit slices and write complete. Only valid BCD digits
+ * are covered. The actual IV.t2 correction strobes remain unresolved. */
+static iskra_result decimal_edge(iskra_state *s) {
+  iskra_decimal *d=&s->bcd;
+  unsigned event=0;
+  if (d->phase==3 || d->phase==4) {
+    unsigned shift=d->phase==3 ? 0 : 4;
+    unsigned a=(d->a>>shift)&15, b=(d->b>>shift)&15;
+    if (a>9 || b>9) return ISKRA_NEED_ALU;
+    iskra_registers r={.rgcm={255-a,255},
+      .w0=(d->minus ^ d->borrow_or_carry) ? ISKRA_HIGH : ISKRA_LOW};
+    s->sample=iskra_p3(r,d->minus ? 0x3e : 0x3d,0,(iskra_byte){255-b,255},(iskra_byte){0});
+    unsigned raw=(~s->sample.f.value)&15;
+    bool carry=s->sample.c4_n==ISKRA_HIGH;
+    d->borrow_or_carry=d->minus ? !carry : carry || raw>9;
+    if (d->borrow_or_carry) raw=(raw+(d->minus ? 10 : 6))&15;
+    d->a=(d->a & ~(15u<<shift)) | (raw<<shift);
+    iskra_level w=d->borrow_or_carry!=d->minus ? ISKRA_HIGH : ISKRA_LOW;
+    if (!shift) s->regs.w1=w;
+    else s->regs.w2=d->minus && d->src>=16 ? s->regs.w1 : w;
+    ++d->phase;
+  } else if (!s->memory.pending) {
+    unsigned addr=d->phase==1 ? d->src : d->dst;
+    iskra_memory_request request={.address=addr>>1,.upper=addr&1,
+      .write=d->phase==5,.data={d->a,255}};
+    if (!iskra_memory_begin(&s->memory,request)) return ISKRA_NEED_MEMORY_CONTROL;
+    event=ISKRA_EV_CALL;
+  } else if (!s->memory.answered) {
+    if (!s->memory_ready) return ISKRA_MEMORY_WAIT;
+    if (!iskra_memory_answer(&s->memory,&s->ram)) return ISKRA_NEED_MEMORY_CONTROL;
+    event=ISKRA_EV_ANSWER;
+  } else {
+    if (d->phase!=5 && s->memory.response.known!=255) return ISKRA_UNKNOWN_INPUT;
+    if (d->phase==1) d->b=s->memory.response.data;
+    if (d->phase==2) d->a=s->memory.response.data;
+    iskra_memory_release(&s->memory);
+    event=ISKRA_EV_RELEASE;
+    if (d->phase!=5) ++d->phase;
+    else if ((d->src&7)==7) {
+      idle_write(s);
+      d->phase=0;
+    } else {
+      ++d->src;
+      ++d->dst;
+      d->phase=1;
+    }
+  }
+  ++s->edges;
+  s->events=event;
+  return ISKRA_PROGRESS;
+}
+
 iskra_result iskra_machine_tick(iskra_machine *m) {
   const iskra_state *old = &m->state;
   if (old->reset) return ISKRA_HELD_RESET;
   if (old->io.pending) return ISKRA_IO_WAIT;
+  if (old->bcd.phase) return decimal_edge(&m->state);
   if (old->cpu_call) return service_call(&m->state);
   if (old->read_unrouted && old->experiment.writeback &&
       decode(old->seq.rgm,old->experiment).indirect && old->timer.period == 0) {
@@ -406,6 +473,8 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
     m->state.read_unrouted = false;
     m->state.commands_n = 0x1ff ^ ISKRA_RNO_N;
     m->state.events = 0;
+  m->state.bcd = (iskra_decimal){0};
+  m->state.second_bank = false;
     ++m->state.edges;
     return ISKRA_PROGRESS;
   }
@@ -487,13 +556,20 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
   } else if (old->seq.rgm_valid) {
     if (f0 && (lines & 1)) {
       if (!c.pv && !c.ret && !c.branch && !c.condition && !c.literal &&
-          !c.pk && !c.tab && !c.memory && !c.short_a && !c.load_rso && !k_trial &&
+          !(c.arithmetic && old->experiment.decimal) && !c.pk && !c.tab && !c.memory && !c.short_a && !c.load_rso && !k_trial &&
           !indexed && !c.exchange && !c.poll && !c.command && !(wb && c.carry_page)) {
         if (m->profile.strict_data) return ISKRA_NEED_BUS;
         /* Unmodeled writes must not leave a stale known flag. */
         next.regs = (iskra_registers){0};
         next.p2 = (iskra_p2_registers){0};
         next.ao_n = (iskra_byte){0};
+      }
+      if (c.arithmetic && old->experiment.decimal) {
+        if (old->regs.rgcm.known!=255) return ISKRA_UNKNOWN_INPUT;
+        unsigned control=255-old->regs.rgcm.value;
+        next.bcd=(iskra_decimal){.phase=1,.src=(control&8 ? 8 : 16)+(control&7),
+          .minus=old->seq.rgm==0x36,.borrow_or_carry=!!(control&128)};
+        next.second_bank=false;
       }
       events |= ISKRA_EV_COUNT;
       next.request = false;

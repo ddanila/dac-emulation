@@ -51,6 +51,7 @@ typedef struct {
   bool arithmetic_c4, read_w;
   bool writeback;
   bool subtract, fields, indexed_rom, peripheral, retire;
+  bool decimal, expansion; /* digit serial trial and second P1 bank */
   bool empty_expansion; /* released data pins and timeout outside local RAM */
 } iskra_experiment;
 
@@ -68,6 +69,13 @@ typedef struct {
 } iskra_io_port;
 
 typedef struct {
+  uint8_t phase, src, dst, a, b;
+  bool borrow_or_carry, minus;
+} iskra_decimal;
+
+typedef struct {
+  iskra_decimal bcd;
+  bool second_bank;
   iskra_io_port io;
   uint8_t saved_ap, page_operand;
   iskra_byte index_n;
@@ -94,7 +102,7 @@ typedef struct {
   iskra_level upper_n, wide_n;
   bool memory_ready, cpu_call, call_withdrawn, read_unrouted;
   iskra_memory_bus memory;
-  iskra_ram ram; /* Last so a CPU half-cycle need not copy the array. */
+  iskra_ram ram, expansion; /* Last so half-cycles skip the arrays. */
 } iskra_state;
 
 typedef struct {

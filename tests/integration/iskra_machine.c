@@ -450,7 +450,60 @@ static void circuit_test(void) {
   }
 }
 
+static void library_test(void) {
+  static uint8_t code[ISKRA_ROM_SIZE];
+  iskra_profile p=iskra_circuit_boot();
+  p.experiment.decimal=true;
+  iskra_machine m;
+  for (int sub=0;sub<2;sub++) for (int reg=0;reg<2;reg++)
+  for (int a=0;a<10;a++) for (int b=0;b<10;b++) for (int extra=0;extra<2;extra++) {
+    code[0]=sub ? 0x36 : 0x35;
+    assert(iskra_machine_init(&m,code,sizeof code,p));
+    m.state.regs.rgcm=(iskra_byte){255-(7+8*reg+128*extra),255};
+    iskra_memory_bus bus={0};
+    for (int src=0;src<2;src++) {
+      iskra_memory_request w={.address=src ? (reg ? 7 : 11) : 0,.upper=src,
+        .write=true,.data={src ? b : a,255}};
+      assert(iskra_memory_begin(&bus,w) && iskra_memory_answer(&bus,&m.state.ram));
+      assert(iskra_memory_release(&bus));
+    }
+    assert(iskra_machine_run(&m,100,1)==ISKRA_BREAK);
+    int val=sub ? a-b-extra : a+b+extra;
+    int dec=(val+100)%100;
+    assert(iskra_memory_begin(&bus,(iskra_memory_request){0}));
+    assert(iskra_memory_answer(&bus,&m.state.ram));
+    assert(bus.response.data==16*(dec/10)+dec%10 && bus.response.known==255);
+    assert(m.state.regs.w1==1+(sub ? val>=0 : val>=10));
+    assert(m.state.regs.w2==1+(sub && val>=0));
+  }
+  assert(iskra_machine_init(&m,code,sizeof code,p));
+  assert(iskra_machine_run(&m,100,1)==ISKRA_UNKNOWN_INPUT);
+  /* Hold a decimal read, restore it, then reject an invalid digit. */
+  iskra_machine_power(&m);
+  m.state.memory_ready=false;
+  m.state.ram.cells[0][0]=(iskra_word){255,65535};
+  m.state.ram.cells[0][8]=(iskra_word){0,65535};
+  assert(iskra_machine_run(&m,100,1)==ISKRA_MEMORY_WAIT);
+  iskra_state saved=iskra_machine_save(&m);
+  assert(saved.bcd.phase==1 && iskra_machine_load(&m,&saved));
+  m.state.memory_ready=true;
+  assert(iskra_machine_run(&m,100,1)==ISKRA_NEED_ALU);
+  saved.experiment.decimal=false;
+  assert(!iskra_machine_load(&m,&saved));
+  /* Point R0 to offset 0, select page 10, write and read back 5A.
+   * The same address in the base bank remains unknown. */
+  static const uint8_t image[ISKRA_ROM_SIZE]={0xf0,0x23,0x10,0x3f,0x23,0x5a,0xf8,0xb8};
+  for (int bank=0;bank<2;bank++) {
+    p.experiment.expansion=bank;
+    assert(iskra_machine_init(&m,image,sizeof image,p));
+    assert(iskra_machine_run(&m,500,8)==ISKRA_BREAK);
+    assert(m.state.regs.rgcm.value==(bank ? 0xa5 : 255));
+    assert(!m.state.ram.cells[0][0].known);
+  }
+}
+
 int main(void) {
+  library_test();
   circuit_test();
   constant_test();
   flag_trials();

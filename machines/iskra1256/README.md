@@ -192,3 +192,11 @@ command. W1 follows the answer in both engines (3.030.002 ТО §1.9).
 Count ISKRA_EV_RETIRE once per successful tick. No interpreter is linked
 into the edge model. See the research repository's docs/circuit-boot.md
 for the switchable hypotheses and the limits of the boot experiment.
+
+The catalog runner opts into two additional experiments. Setting
+`experiment.decimal` holds the sequencer during the §1.10 decimal
+transaction. Each byte takes two P1 reads, two low-slice P3 operations
+with decimal correction and a P1 write. Invalid digits and unknown
+operands stop execution. The number of edges is provisional.
+`experiment.expansion` maps a separate 4 KiB P1 array at 1000–1FFF.
+Both switches default off, including in the original circuit boot profile.
