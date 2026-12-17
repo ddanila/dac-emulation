@@ -52,6 +52,7 @@ void iskra_machine_power(iskra_machine *m) {
 
 bool iskra_machine_init(iskra_machine *m, const uint8_t *rom, size_t size, iskra_profile profile) {
   if (!m || !rom || size != ISKRA_ROM_SIZE ||
+      (profile.experiment.probe_common && (!profile.experiment.probe_unlisted || !profile.experiment.writeback)) ||
       (profile.experiment.probe_unlisted && (!profile.strict_data || !profile.experiment.retire)) ||
       (profile.experiment.read_w && profile.experiment.read != ISKRA_READ_PLUS) ||
       (profile.experiment.empty_expansion && !profile.experiment.writeback) ||
@@ -108,6 +109,7 @@ bool iskra_machine_load(iskra_machine *m, const iskra_state *s) {
       s->experiment.subtract != e.subtract || s->experiment.fields != e.fields ||
       s->experiment.indexed_rom != e.indexed_rom || s->experiment.retire != e.retire ||
       s->experiment.peripheral != e.peripheral ||
+      s->experiment.probe_common != e.probe_common ||
       s->experiment.probe_unlisted != e.probe_unlisted ||
       s->experiment.expansion != e.expansion || s->experiment.decimal != e.decimal ||
       (s->second_bank && !e.expansion) ||
@@ -507,6 +509,14 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
   iskra_state next;
   memcpy(&next, old, offsetof(iskra_state, ram));
   controls c = decode(old->seq.rgm,old->experiment);
+  /* P4 D1 outputs 10/11 and D3 pins 7/11 have no traced loads.
+   * In this trial keep the real decoder and common clocks running.
+   * Do not infer a second ROM access from the period alone. */
+  bool common = false;
+  if (old->experiment.probe_common) {
+    iskra_decode d = iskra_decode_byte(old->seq.rgm);
+    common = (d.p4_d1 & 0x0c00) || (d.p4_d3 & 0x0880);
+  }
   bool wb = old->experiment.writeback;
   bool indexed = wb && (c.short_read || c.indirect || c.group_b);
   bool k_trial = c.group_k && old->experiment.group_k != ISKRA_K_STOP;
@@ -558,7 +568,7 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
     events = ISKRA_EV_CAPTURE;
   } else if (old->seq.rgm_valid) {
     if (f0 && (lines & 1)) {
-      if (!c.pv && !c.ret && !c.branch && !c.condition && !c.literal &&
+      if (!common && !c.pv && !c.ret && !c.branch && !c.condition && !c.literal &&
           !(c.arithmetic && old->experiment.decimal) && !c.pk && !c.tab && !c.memory && !c.short_a && !c.load_rso && !k_trial &&
           !indexed && !c.exchange && !c.poll && !c.command && !(wb && c.carry_page)) {
         if (m->profile.strict_data) return ISKRA_NEED_BUS;
@@ -725,7 +735,7 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
       if (old->timer.phase == 2 && !old->timer.period && next.timer.phase == 0)
         events |= ISKRA_EV_DOWN;
     }
-    if ((lines & 16) && !c.pk && !c.tab && !(c.short_read && (c.minus || c.field))) {
+    if (!common && (lines & 16) && !c.pk && !c.tab && !(c.short_read && (c.minus || c.field))) {
       if (c.condition && take == ISKRA_X) return ISKRA_NEED_CONDITION;
       if (!c.pv && !c.memory && !c.literal && !c.branch && !c.condition && !c.indirect)
         return ISKRA_NEED_DATAPATH;

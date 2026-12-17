@@ -52,6 +52,7 @@ typedef struct {
   bool writeback;
   bool subtract, fields, indexed_rom, peripheral, retire;
   bool probe_unlisted; /* allow raw decode under strict retirement guards */
+  bool probe_common; /* open decoder outputs, common clocks only */
   bool decimal, expansion; /* digit serial trial and second P1 bank */
   bool empty_expansion; /* released data pins and timeout outside local RAM */
 } iskra_experiment;

@@ -521,6 +521,14 @@ static void unlisted_test(void) {
   bytes[0]=0x2a;
   iskra_machine_power(&m);
   assert(iskra_machine_run(&m,50,1)==ISKRA_NEED_BUS);
+  saved=iskra_machine_save(&m);
+  p.experiment.probe_common=true;
+  assert(iskra_machine_init(&m,bytes,sizeof bytes,p));
+  assert(!iskra_machine_load(&m,&saved));
+  assert(iskra_machine_run(&m,50,1)==ISKRA_BREAK && m.state.seq.rgm==0x2a);
+  p.experiment.probe_unlisted=false;
+  assert(!iskra_machine_init(&m,bytes,sizeof bytes,p));
+  p.experiment.probe_unlisted=true;
   p.strict_data=false;
   assert(!iskra_machine_init(&m,bytes,sizeof bytes,p));
   p.strict_data=true; p.experiment.retire=false;
