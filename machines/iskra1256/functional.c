@@ -1,3 +1,4 @@
+#include "isa.h"
 #include "functional.h"
 #include <string.h>
 
@@ -164,7 +165,7 @@ static iskra_functional_result command(iskra_functional *m) {
 static void memory(iskra_functional *m, unsigned op, unsigned operand) {
   unsigned group = op >> 4;
   unsigned short_addr = 0x18 | (op & 7);
-  if (op == 0x24 || op == 0x25) m->address = operand;
+  if (op == I_ADD_RAM || op == I_STORE_RAM) m->address = operand;
   else if (group == 4 || group == 8 || group == 12) m->address = 0x20 | (op & 15);
   else if (op & 8) m->address = (m->page << 8) | m->ram[short_addr];
   else m->address = short_addr;
@@ -173,7 +174,7 @@ static void memory(iskra_functional *m, unsigned op, unsigned operand) {
   bool nibble = group == 5 || group == 6 || group == 9 || group == 10 ||
                 group == 13 || group == 14;
   unsigned shift = (group & 1) ? 0 : 4;
-  if (op == 0x25 || op >= 0xc0) {
+  if (op == I_STORE_RAM || op >= I_STORE_B) {
     if (nibble)
       value = (value & ~(15u << shift)) | ((m->acc & 15u) << shift);
     else value = m->acc;
@@ -181,82 +182,82 @@ static void memory(iskra_functional *m, unsigned op, unsigned operand) {
     m->acc = 0;
   } else {
     if (nibble) value = (value >> shift) & 15;
-    arithmetic(m, value, op >= 0x40 && op < 0x80);
+    arithmetic(m, value, op >= I_SUB_B && op < I_ADD_B);
   }
 }
 
 iskra_functional_result iskra_functional_step(iskra_functional *m) {
   unsigned pc = m->pc, page = pc & 0x3f00;
   if (!available(m, pc)) return ISKRA_F_HOLE;
-  unsigned op = m->image[pc], next = page | ((pc + 1) & 255), operand = 0;
+  unsigned op = m->image[pc], next = iskra_next(pc, 1), operand = 0;
   iskra_functional_result result = ISKRA_F_STEP;
-  if (op <= 0x25 || (op >= 0x2c && op <= 0x2f)) {
+  if (iskra_operand(op)) {
     if (!available(m, next)) return ISKRA_F_HOLE;
     operand = m->image[next];
-    next = page | ((pc + 2) & 255);
+    next = iskra_next(pc, 2);
   }
-  if (op < 0x20) {
+  if (op < I_XOR) {
     m->sp = (m->sp + 1) & 15;
     m->stack[m->sp] = (uint16_t)next;
     m->written |= 1u << m->sp;
     next = m->bank | (op << 8) | operand;
-  } else if (op <= 0x22) {
-    if (op == 0x20) m->acc ^= operand;
-    if (op == 0x21) m->acc &= operand;
-    if (op == 0x22) m->acc |= operand;
+  } else if (op <= I_OR) {
+    if (op == I_XOR) m->acc ^= operand;
+    if (op == I_AND) m->acc &= operand;
+    if (op == I_OR) m->acc |= operand;
     m->w1 = !m->acc;
     m->w2 = false;
-  } else if (op == 0x23) {
+  } else if (op == I_ADDI) {
     arithmetic(m, operand, false);
-  } else if (op == 0x26) {
+  } else if (op == I_TABLE) {
     unsigned address = page | m->acc;
     if (!available(m, address)) return ISKRA_F_HOLE;
     m->acc = m->image[address];
-  } else if (op == 0x27) {
+  } else if (op == I_EXCHANGE) {
     m->output = m->acc;
     m->acc = m->input;
     m->input = 0;
-  } else if (op == 0x28) {
+  } else if (op == I_POLL) {
     if (m->polled && !m->keys.request) return ISKRA_F_WAIT;
     m->polled = !m->keys.request;
     m->w1 = true;
     m->w2 = m->keys.request;
     m->acc = 0;
-  } else if (op == 0x29) {
+  } else if (op == I_IO) {
     result = command(m);
     if (result == ISKRA_F_WAIT) return result;
-  } else if (op >= 0x2c && op <= 0x2f) {
-    bool taken = op == 0x2c ? !m->w1 : op == 0x2d ? m->w1 : op == 0x2e ? m->w2 : true;
+  } else if (op >= I_BNW1 && op <= I_JMP) {
+    bool taken = op == I_BNW1 ? !m->w1 : op == I_BW1 ? m->w1 : op == I_BW2 ? m->w2 : true;
     if (taken) next = page | operand;
-    if (op != 0x2f) m->acc = 0;
-  } else if (op == 0x30) {
-    unsigned slot = page | ((pc + 2 + m->acc) & 255);
+    if (op != I_JMP) m->acc = 0;
+  } else if (op == I_DISPATCH) {
+    unsigned slot = iskra_next(pc, 2 + m->acc);
     if (!available(m, next) || !available(m, slot)) return ISKRA_F_HOLE;
     next = (m->image[next] << 8) | m->image[slot];
     m->bank = next & 0x2000;
     m->acc = 0;
-  } else if (op == 0x31 || op == 0x39) {
+  } else if (op == I_BANK || op == I_BANK_ALIAS) {
     m->bank = (pc & 0x2000) ^ 0x2000;
-  } else if (op == 0x35 || op == 0x36) {
-    decimal(m, op == 0x36);
-  } else if (op == 0x3b) {
+  } else if (op == I_BCDADD || op == I_BCDSUB) {
+    decimal(m, op == I_BCDSUB);
+  } else if (op == I_RET) {
     if (!(m->written & (1u << m->sp))) return ISKRA_F_STACK;
     next = m->stack[m->sp];
     m->written &= ~(1u << m->sp);
     m->sp = (m->sp - 1) & 15;
     m->bank = next & 0x2000;
-  } else if (op == 0x3f) {
+  } else if (op == I_PAGE) {
     m->page = m->acc;
     m->acc = 0;
-  } else if ((op & 0xf8) == 0x58 || (op & 0xf8) == 0x68) {
+  } else if (iskra_k(op)) {
     arithmetic(m, 1 + (op & 3), !(op & 4));
-    if (op < 0x60) {
+    if (op < I_SUB_HIGH) {
       /* §1.5: reuse the previous cell number, always on page zero. */
       m->address &= 0xff;
       m->ram[m->address] = m->acc;
       m->acc = 0;
     }
-  } else if (op == 0x24 || op == 0x25 || op >= 0x40) {
+  } else if (op == I_ADD_RAM || op == I_STORE_RAM || op >= I_SUB_B) {
     memory(m, op, operand);
   } else return ISKRA_F_OPCODE;
   m->pc = (uint16_t)next;

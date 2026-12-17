@@ -463,6 +463,15 @@ test: test-iskra-functional
 test-iskra-functional: build/iskra-functional-test
 	./build/iskra-functional-test
 
-build/iskra-functional-test: tests/integration/iskra_functional.c machines/iskra1256/bosgi.h $(foreach part,functional keyboard screen,machines/iskra1256/$(part).c machines/iskra1256/$(part).h)
+build/iskra-functional-test: tests/integration/iskra_functional.c machines/iskra1256/bosgi.h $(foreach part,functional keyboard screen,machines/iskra1256/$(part).c machines/iskra1256/$(part).h) machines/iskra1256/isa.h
 	mkdir -p build
 	$(CC) $(CFLAGS) -I. $(filter %.c,$^) -o $@
+
+.PHONY: test-iskra-assembly
+test: test-iskra-assembly
+test-iskra-assembly: build/iskra-assembly-test
+	./$<
+
+build/iskra-assembly-test: tests/integration/iskra_assembly.c machines/iskra1256/assembly.c machines/iskra1256/assembly.h machines/iskra1256/isa.h
+	mkdir -p build
+	$(CC) -std=c11 -Wall -Wextra -Werror -Imachines/iskra1256 $(filter %.c,$^) -o $@
