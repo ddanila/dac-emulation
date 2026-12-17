@@ -24,25 +24,25 @@ static void arithmetic(iskra_functional *m, unsigned b, bool minus) {
   m->acc = (uint8_t)(minus ? a - b : a + b);
 }
 
-/* Packed decimal workspace. The source bank and alignment are hypotheses
- * from the ROM's digit loops. Sample borrow before the quotient digits. */
+/* 3.030.002 ТО, appendix 1 §1.10 (pp. 41–42). Align the selected
+ * operand byte with the low byte of РгС. Bit 7 rounds by one unit. */
 static void decimal(iskra_functional *m, bool minus) {
   unsigned offset = m->acc & 7, base = m->acc & 8 ? 8 : 16;
-  int carry = 0;
-  for (unsigned n = 0; n < 8; ++n) {
-    unsigned src = n + offset < 8 ? m->ram[base + n + offset] : 0;
+  int carry = (m->acc & 0x80) ? (minus ? -1 : 1) : 0;
+  for (unsigned n = 0; n + offset < 8; ++n) {
+    unsigned src = m->ram[base + n + offset];
     unsigned result = 0;
     for (unsigned bit = 0; bit <= 4; bit += 4) {
       int digit = (src >> bit) & 15;
       int value = ((m->ram[n] >> bit) & 15) + carry + (minus ? -digit : digit);
       carry = value < 0 ? (value - 9) / 10 : value / 10;
       result |= (unsigned)(value - carry * 10) << bit;
-      if (minus && n == 7 - offset && bit == (base == 8 ? 4u : 0u))
-        m->w2 = carry >= 0;
+      if (bit == 0) m->w1 = minus ? carry >= 0 : carry > 0;
+      else m->w2 = minus ? carry >= 0 : carry > 0;
     }
     m->ram[n] = (uint8_t)result;
   }
-  if (!minus) m->w2 = carry > 0;
+  if (minus && base == 16) m->w2 = m->w1;
   m->acc = 0;
 }
 
@@ -251,7 +251,9 @@ iskra_functional_result iskra_functional_step(iskra_functional *m) {
   } else if ((op & 0xf8) == 0x58 || (op & 0xf8) == 0x68) {
     arithmetic(m, 1 + (op & 3), !(op & 4));
     if (op < 0x60) {
-      if (m->address < m->ram_size) m->ram[m->address] = m->acc;
+      /* §1.5: reuse the previous cell number, always on page zero. */
+      m->address &= 0xff;
+      m->ram[m->address] = m->acc;
       m->acc = 0;
     }
   } else if (op == 0x24 || op == 0x25 || op >= 0x40) {

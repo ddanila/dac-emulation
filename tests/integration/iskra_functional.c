@@ -36,6 +36,63 @@ static void decimal_call(void) {
   assert(iskra_functional_step(&m)==ISKRA_F_STACK);
 }
 
+/* 3.030.002 ТО, appendix 1 §§1.3, 1.5. Indirect reads use the RAM page
+ * register. The subsequent constant store keeps only the cell number. */
+static void latched_store(void) {
+  for (unsigned op=0x58; op<=0x5f; ++op) {
+    uint8_t rom[16384] = {0xb8, (uint8_t)op};
+    iskra_functional m;
+    iskra_functional_init(&m, rom, NULL);
+    m.page=2;
+    m.ram[0x18]=0x52;
+    m.ram[0x252]=17;
+    assert(iskra_functional_run(&m, 2)==ISKRA_F_LIMIT);
+    int delta=1+(op&3);
+    assert(m.ram[0x52]==17+((op&4)?delta:-delta));
+    assert(m.ram[0x252]==17 && m.page==2 && !m.acc && m.address==0x52);
+  }
+}
+
+/* §1.10: the high byte of the operand register pairs with the last
+ * participating result byte. Check rounding, carry and the untouched tail. */
+static void decimal_fields(void) {
+  for (unsigned sel=0; sel<2; ++sel)
+    for (unsigned off=0; off<8; ++off)
+      for (unsigned round=0; round<2; ++round) {
+        uint8_t rom[16384] = {0x35, 0x36};
+        iskra_functional m;
+        iskra_functional_init(&m, rom, NULL);
+        unsigned control=off | (sel<<3) | (round<<7);
+        unsigned count=8-off;
+        m.acc=control;
+        m.ram[(sel?8:16)+off]=1;
+        m.ram[0]=0x98;
+        for (unsigned i=1;i<count;++i) m.ram[i]=0x99;
+        if (off) m.ram[count]=0x45;
+        assert(iskra_functional_step(&m)==ISKRA_F_STEP);
+        assert(!m.acc && m.w2==round);
+        for (unsigned i=0;i<count;++i) assert(m.ram[i]==(round?0:0x99));
+        if (off) assert(m.ram[count]==0x45);
+        m.acc=control;
+        assert(iskra_functional_step(&m)==ISKRA_F_STEP);
+        assert(!m.acc && m.ram[0]==0x98);
+        for (unsigned i=1;i<count;++i) assert(m.ram[i]==0x99);
+        if (off) assert(m.ram[count]==0x45);
+      }
+
+  /* 10 - 01 borrows from the tens digit only. РгО2 copies ω1 to ω2. */
+  for (unsigned sel=0;sel<2;++sel) {
+    uint8_t rom[16384] = {0x36};
+    iskra_functional m;
+    iskra_functional_init(&m, rom, NULL);
+    m.acc=7 | (sel<<3);
+    m.ram[0]=0x10;
+    m.ram[sel?15:23]=1;
+    assert(iskra_functional_step(&m)==ISKRA_F_STEP);
+    assert(m.ram[0]==9 && !m.w1 && m.w2==sel);
+  }
+}
+
 static void display(void) {
   iskra_screen s;
   iskra_screen_init(&s);
@@ -94,5 +151,7 @@ int main(void) {
   display();
   guarded_reads();
   decimal_call();
+  decimal_fields();
+  latched_store();
   return 0;
 }
