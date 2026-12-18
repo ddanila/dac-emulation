@@ -10,7 +10,7 @@
 #define ADD "ACC += value, w1 nibble carry, w2 byte carry"
 #define SUB "ACC -= value, w1/w2 no borrow"
 #define ST "store ACC, clear ACC"
-#define LOGIC "ACC logic, w1 zero, w2 clear"
+#define LOGIC "ACC logic, w1 zero, w2 reconstructed C8_n"
 #define BR "conditional page branch, clear ACC"
 #define KST "arithmetic, store to retained cell on page 0, clear ACC"
 static const iskra_instruction rows[] = {

@@ -170,11 +170,16 @@ iskra_functional_result iskra_functional_step(iskra_functional *m) {
     m->written |= 1u << m->sp;
     next = m->bank | (op << 8) | operand;
   } else if (op <= I_OR) {
+    /* Reconstructed П3 D10 at the literal write strobe. The complemented
+     * IP3 slices still generate carry in logic mode (S=9,14,11, Cn low).
+     * §1.6 specifies only W1. Compute the pin from the original operands. */
+    unsigned a = m->acc;
+    m->w2 = op == I_XOR ? a + operand >= 256 :
+            op == I_AND && a + (a & ~operand) >= 256;
     if (op == I_XOR) m->acc ^= operand;
     if (op == I_AND) m->acc &= operand;
     if (op == I_OR) m->acc |= operand;
     m->w1 = !m->acc;
-    m->w2 = false;
   } else if (op == I_ADDI) {
     arithmetic(m, operand, false);
   } else if (op == I_TABLE) {

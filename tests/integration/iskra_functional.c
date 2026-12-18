@@ -228,7 +228,30 @@ static void cassette_test(void) {
   }
 }
 
+/* Values on either side of the raw carry boundary. Branch consumes W2
+ * even if W1 is also set. No other instruction should be needed. */
+static void logical_carry(void) {
+  uint8_t rom[16384]={0,0x80,0x2e,0x20};
+  iskra_functional m;
+  iskra_functional_init(&m,rom,NULL);
+  const uint8_t vectors[][4]={
+    {0x20,0x7f,0x80,0},{0x20,0x80,0x80,1},{0x20,0x81,0x80,1},
+    {0x21,0xff,0xff,0},{0x21,0x80,0x00,1},{0x21,0x7f,0x00,0},
+    {0x22,0xff,0xff,0},{0x22,0,0,0}
+  };
+  for(unsigned i=0;i<sizeof vectors/sizeof vectors[0];++i) {
+    const uint8_t *v=vectors[i];
+    rom[0]=v[0]; rom[1]=v[2];
+    m.pc=0; m.acc=v[1]; m.w2=!v[3];
+    assert(iskra_functional_step(&m)==ISKRA_F_STEP);
+    assert(m.w2==v[3] && m.w1==!m.acc);
+    assert(iskra_functional_step(&m)==ISKRA_F_STEP);
+    assert(m.pc==(v[3]?0x20:4));
+  }
+}
+
 int main(void) {
+  logical_carry();
   cassette_test();
   observations();
   acquisition();
