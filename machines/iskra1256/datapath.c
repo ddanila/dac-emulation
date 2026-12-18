@@ -4,7 +4,7 @@
 unsigned iskra_direct_commands(bool pk, bool tab, unsigned lines) {
   unsigned active = 0;
   if ((tab && (lines & 2)) || (pk && (lines & 16))) active |= ISKRA_RGCM_N;
-  if ((tab && (lines & 4)) || (pk && (lines & 16))) active |= ISKRA_RNO_N;
+  if ((tab && (lines & 4)) || (pk && (lines & 16))) active |= ISKRA_RIO_N;
   return 0x1ff ^ active;
 }
 
@@ -14,9 +14,9 @@ iskra_route iskra_route_bus(unsigned commands_n, iskra_sources b) {
                 !!(active & ISKRA_IO_A_N) + 2 * !!(active & ISKRA_IO_C_N);
   iskra_route r = {.m4 = io ? b.io[io - 1] : b.m3};
   r.m1 = r.m4;
-  if (active & (ISKRA_RNO_N | ISKRA_RNOM_N)) r.m1 = b.rno;
-  if (active & (ISKRA_RSO_N | ISKRA_RNOM_N)) {
-    if (!(active & (ISKRA_RNO_N | ISKRA_RNOM_N))) r.m1 = b.rso;
+  if (active & (ISKRA_RIO_N | ISKRA_RIOM_N)) r.m1 = b.rio;
+  if (active & (ISKRA_RSO_N | ISKRA_RIOM_N)) {
+    if (!(active & (ISKRA_RIO_N | ISKRA_RIOM_N))) r.m1 = b.rso;
     /* P2 D3/D4 inputs 2 and 3 have no drawn source. */
     r.m1.known &= 15;
     r.m1.value &= r.m1.known;

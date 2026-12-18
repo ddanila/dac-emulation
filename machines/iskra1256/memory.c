@@ -11,14 +11,14 @@ static void latch(iskra_byte *lane, iskra_p2_source src, iskra_byte m4,
 bool iskra_p2_load(iskra_p2_registers *regs, iskra_p2_source low, iskra_p2_source high,
                    iskra_byte m4, iskra_word mp_n) {
   if ((unsigned)low > ISKRA_FROM_MP || (unsigned)high > ISKRA_FROM_MP) return false;
-  latch(&regs->rno, low, m4, mp_n, 0);
+  latch(&regs->rio, low, m4, mp_n, 0);
   latch(&regs->rso, high, m4, mp_n, 8);
   return true;
 }
 
 iskra_word iskra_p2_output(iskra_p2_registers regs) {
-  unsigned known = regs.rno.known | (regs.rso.known << 8);
-  return (iskra_word){(regs.rno.value | (regs.rso.value << 8)) & known, known};
+  unsigned known = regs.rio.known | (regs.rso.known << 8);
+  return (iskra_word){(regs.rio.value | (regs.rso.value << 8)) & known, known};
 }
 
 iskra_address_pins iskra_p2_direct_address(iskra_byte ao_n, iskra_byte rso_n) {

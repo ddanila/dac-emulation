@@ -498,9 +498,9 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
   if (old->cpu_call) return service_call(&m->state);
   if (old->read_unrouted && old->experiment.writeback &&
       decode(old->seq.rgm,old->experiment).indirect && old->timer.period == 0) {
-    /* First reply is the pointer. Hold RNO until II.t1 samples it. */
+    /* First reply is the pointer. Hold RIO until II.t1 samples it. */
     m->state.read_unrouted = false;
-    m->state.commands_n = 0x1ff ^ ISKRA_RNO_N;
+    m->state.commands_n = 0x1ff ^ ISKRA_RIO_N;
     m->state.events = 0;
   m->state.bcd = (iskra_decimal){0};
   m->state.second_bank = false;
@@ -510,9 +510,9 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
   if (old->read_unrouted && old->experiment.read != ISKRA_READ_STOP &&
       old->experiment.local_cpu_byte) {
     /* Candidate post-reply strobe. Never supply an accumulator value
-     * directly. The ALU still depends on RNO, RgCM and W0. */
+     * directly. The ALU still depends on RIO, RgCM and W0. */
     iskra_state *s = &m->state;
-    s->route = iskra_route_bus(0x1ff ^ ISKRA_RNO_N, (iskra_sources){.rno=s->p2.rno});
+    s->route = iskra_route_bus(0x1ff ^ ISKRA_RIO_N, (iskra_sources){.rio=s->p2.rio});
     controls c=decode(s->seq.rgm,s->experiment);
     if (c.field) {
       unsigned sh=c.field==2 ? 4 : 0;
@@ -565,7 +565,7 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
   bool fc = next.timer.clk && next.timer.q2;
   bool t3 = lines && next.timer.phase == 2;
   unsigned events = 0;
-  iskra_sources buses = {.rno = old->p2.rno, .rso = old->p2.rso};
+  iskra_sources buses = {.rio = old->p2.rio, .rso = old->p2.rso};
   /* P3 D25/D26 retain the source through the following phase. */
   if (old->timer.clk && old->timer.q2 && !old->timer.q1 && old->seq.rgm_valid) {
     unsigned previous = iskra_timing_lines(&old->timer);
@@ -685,7 +685,7 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
     /* Indirect group A reuses the first reply as AO. Only the
      * second access sees the RSO page. K1 instead retains AO. */
     if (wb && c.indirect && f0 && (lines & 16)) {
-      next.route = iskra_route_bus(0x1ff ^ ISKRA_RNO_N, buses);
+      next.route = iskra_route_bus(0x1ff ^ ISKRA_RIO_N, buses);
       next.ao_n = next.route.m1;
       events |= ISKRA_EV_AO;
     }

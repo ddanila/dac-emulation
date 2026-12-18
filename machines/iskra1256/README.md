@@ -97,13 +97,13 @@ the low data port and applies D5 direction sampling to short accesses.
 It excludes external width and address overrides. `select5` supplies
 raw levels and a known mask only for bits 4–7 on П6. `released_high`
 tests pull-ups on the remaining released RSO pins. The optional
-`read` trial clocks an idle or plus result from RNO through the ALU
+`read` trial clocks an idle or plus result from RIO through the ALU
 once after release. Its event is ISKRA_EV_READ_ACC. Checkpoints
 cannot cross these configurations. These options require physical
 confirmation before use in a reference configuration.
 
 For 24/25 the model loads the raw low address counter from M1. The
-25 store term selects RgCM in II.t2 and loads RNO at II.t3 f0.
+25 store term selects RgCM in II.t2 and loads RIO at II.t3 f0.
 With `strict_data` the next tick requires settled address and lane
 inputs. The default profile can project AP past an unresolved access,
 invalidating affected read state. Neither profile boots a complete machine.
@@ -121,7 +121,7 @@ Supplying any known override address bit or lane selects this fixture
 and requires a complete word address. Inputs default to unknown. Only local word
 addresses 0–2047 are accepted. CALL freezes the transaction. ANSWER
 waits for `memory_ready` and commits once. DROP_CALL samples read pins
-into RNO and, for words, RSO while the reply is still asserted.
+into RIO and, for words, RSO while the reply is still asserted.
 RELEASE removes the reply. Strict mode then stops at NEED_READ_PATH
 until the register consumer is established. Service ticks suspend the
 CPU timer and model ordering only. Reset cancels calls and leaves
@@ -178,7 +178,7 @@ physical connection of unresolved inputs.
 Two independent, default-off edge model trials distinguish flag data from
 clock enable. `arithmetic_c4` passes the sampled low carry to W1 on
 arithmetic commits. `read_w` clocks both flags with ACC after the final
-RNO read and requires `ISKRA_READ_PLUS`. The two options are checked on
+RIO read and requires `ISKRA_READ_PLUS`. The two options are checked on
 snapshot restore. Neither changes the functional interpreter. The trials
 model settled values outside IV.t2. Physical clock timing remains open.
 

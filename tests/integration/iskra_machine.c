@@ -73,7 +73,7 @@ static void cpu_memory_test(iskra_machine *m) {
       s->regs.rgcm=(iskra_byte){0xa0,0xf7};
       s->p2.rso=(iskra_byte){0x41,255};
       assert(iskra_machine_run(m,30,ISKRA_ROM_SIZE)==ISKRA_NEED_MEMORY_CONTROL);
-      assert(s->p2.rno.value==0xa0 && s->p2.rno.known==0xf7);
+      assert(s->p2.rio.value==0xa0 && s->p2.rio.known==0xf7);
       s->amp_high_n=(iskra_byte){0xf7,255};
       s->wide_n=ISKRA_HIGH;
       assert(iskra_machine_tick(m)==ISKRA_NEED_MEMORY_CONTROL);
@@ -113,7 +113,7 @@ static void cpu_memory_test(iskra_machine *m) {
         assert(iskra_machine_tick(m)==ISKRA_PROGRESS && s->events==ISKRA_EV_RELEASE);
         s->p2=(iskra_p2_registers){0};
         assert(iskra_machine_run(m,40,ISKRA_ROM_SIZE)==ISKRA_NEED_READ_PATH);
-        assert(!s->memory.pending && s->p2.rno.value==0xa0 && s->p2.rno.known==0xf7);
+        assert(!s->memory.pending && s->p2.rio.value==0xa0 && s->p2.rio.known==0xf7);
         assert(s->p2.rso.known==(lane==2 ? 255 : 0));
         if (lane==2) assert(s->p2.rso.value==0x41);
       }
@@ -140,9 +140,9 @@ static void rso_test(iskra_machine *m) {
     s->experiment.released_high=true;
     assert(iskra_machine_tick(m)==ISKRA_PROGRESS && s->memory.request.address==34);
     assert(iskra_machine_memory_controls(s).call);
-    s->p2.rno=(iskra_byte){0};
+    s->p2.rio=(iskra_byte){0};
     assert(iskra_machine_run(m,40,ISKRA_ROM_SIZE)==ISKRA_NEED_READ_PATH);
-    assert(s->p2.rno.known==255 && s->p2.rno.value==255-i);
+    assert(s->p2.rio.known==255 && s->p2.rio.value==255-i);
   }
   rom[2]=rom[3]=rom[4]=rom[5]=rom[6]=rom[7]=rom[8]=0;
 }
@@ -233,12 +233,12 @@ static void electrical_test(void) {
   trial.state.memory_ready=false;
   assert(iskra_machine_run(&trial,80,ISKRA_ROM_SIZE)==ISKRA_MEMORY_WAIT);
   iskra_machine_reset(&trial,true);
-  assert(!trial.state.memory.pending && trial.state.p2.rno.known==255 &&
+  assert(!trial.state.memory.pending && trial.state.p2.rio.known==255 &&
          trial.state.p2.rso.known==255);
   iskra_machine_reset(&trial,false);
-  assert(trial.state.p2.rso.value==255 && trial.state.p2.rno.value==255);
+  assert(trial.state.p2.rso.value==255 && trial.state.p2.rio.value==255);
   iskra_machine_power(&trial);
-  assert(!trial.state.p2.rso.known && !trial.state.p2.rno.known);
+  assert(!trial.state.p2.rso.known && !trial.state.p2.rio.known);
 }
 
 static void control_test(iskra_machine *m) {

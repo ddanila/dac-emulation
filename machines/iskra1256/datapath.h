@@ -22,10 +22,10 @@ typedef struct {
  * correspond to nets 142,141,140,144,143,137,241,138, bit 8 is D8.2 pin 3). */
 enum {
   ISKRA_CORR_N=1, ISKRA_SHIFT_N=2, ISKRA_RGCM_N=4, ISKRA_IO_A_N=8,
-  ISKRA_IO_B_N=16, ISKRA_RNO_N=32, ISKRA_RNOM_N=64, ISKRA_RSO_N=128, ISKRA_IO_C_N=256
+  ISKRA_IO_B_N=16, ISKRA_RIO_N=32, ISKRA_RIOM_N=64, ISKRA_RSO_N=128, ISKRA_IO_C_N=256
 };
 typedef struct {
-  iskra_byte m3, io[3], rno, rso;
+  iskra_byte m3, io[3], rio, rso;
 } iskra_sources;
 typedef struct {
   iskra_byte m4, m1;

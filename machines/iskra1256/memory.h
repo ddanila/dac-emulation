@@ -5,7 +5,7 @@
 
 /* P2 D13-D16 and D9-D12. Settled byte ports, raw levels. A lane can
  * retain its value, sample M4, or sample its own memory pins. */
-typedef struct { iskra_byte rno, rso; } iskra_p2_registers;
+typedef struct { iskra_byte rio, rso; } iskra_p2_registers;
 typedef enum { ISKRA_KEEP, ISKRA_FROM_M4, ISKRA_FROM_MP } iskra_p2_source;
 bool iskra_p2_load(iskra_p2_registers *regs, iskra_p2_source low, iskra_p2_source high,
                    iskra_byte m4, iskra_word mp_n);
