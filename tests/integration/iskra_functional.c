@@ -220,6 +220,48 @@ static void observations(void) {
   assert(o.access[1].kind==ISKRA_FETCH_ARG && o.access[2].kind==ISKRA_LOOKUP);
 }
 
+static void p12_test(void) {
+  uint8_t rom[16384]={0x29}, bytes[300]={0};
+  iskra_functional m;
+  iskra_functional_init(&m,rom,NULL);
+  iskra_p12 p={.byte_polls=1,.rewind_polls=1};
+  iskra_tape t={.data=bytes,.capacity=sizeof bytes,.p12=&p};
+  m.tape=&t;
+  assert(bus(&m,0,8)==2 && bus(&m,11,4)==2);
+  /* Do not stop or rewind at the TAP zone size. */
+  for (unsigned i=0;i<sizeof bytes;i++) {
+    assert(bus(&m,i ? 9 : 8,i)==1);
+    assert(bus(&m,4,0)==1 && t.length==i);
+    assert(bus(&m,4,0)==2 && t.length==i+1 && bytes[i]==(uint8_t)i);
+  }
+  assert(bus(&m,11,0)==2 && !t.writing);
+  assert(bus(&m,11,15)==2);
+  assert(bus(&m,15,0)==2 && m.input==9 && t.position==sizeof bytes);
+  assert(bus(&m,15,0)==2 && m.input==3 && !t.position);
+  assert(bus(&m,11,12)==2 && bus(&m,12,0)==1);
+  assert(bus(&m,4,0)==1 && bus(&m,4,0)==2 && !t.position);
+  for (unsigned i=0;i<sizeof bytes;i++) {
+    assert(bus(&m,13,0)==1);
+    assert(bus(&m,15,0)==2 && m.input==9);
+    assert(bus(&m,4,0)==1 && t.position==i);
+    assert(bus(&m,4,0)==2 && m.input==bytes[i] && t.position==i+1);
+    assert(bus(&m,4,0)==2 && m.input==bytes[i] && t.position==i+1);
+  }
+  assert(bus(&m,11,8)==2 && !t.reading);
+  p=(iskra_p12){.protected_media=true,.bad_frame=2};
+  t.position=0;
+  assert(bus(&m,15,0)==2 && m.input==17);
+  assert(bus(&m,11,4)==2 && !t.writing);
+  assert(bus(&m,11,12)==2 && bus(&m,12,0)==1 && bus(&m,4,0)==2);
+  assert(bus(&m,13,0)==1 && bus(&m,4,0)==3 && !t.position);
+  p=(iskra_p12){.bad_frame=1};
+  assert(bus(&m,12,0)==1 && bus(&m,4,0)==3 && !t.position);
+  p=(iskra_p12){.loss_at=1,.disconnect_after=2};
+  assert(bus(&m,13,0)==1);
+  assert(bus(&m,15,0)==2 && m.w1 && !m.input);
+  assert(bus(&m,4,0)==0 && !m.w1 && !t.position);
+}
+
 static void cassette_test(void) {
   uint8_t bytes[256]={0}, input=0;
   iskra_transport d={0};
@@ -284,6 +326,7 @@ static void logical_carry(void) {
 int main(void) {
   logical_carry();
   cassette_test();
+  p12_test();
   observations();
   acquisition();
   printer();

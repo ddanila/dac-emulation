@@ -240,6 +240,30 @@ EOT are logical media boundaries. The 10× winding speed and ten slots
 per byte are experimental. Speed tolerances and channel skew apply to
 offline waveform experiments.
 
+For one forward block, set `tape.p12` to a caller-owned, zero-initialized
+`iskra_p12` and leave `drive` null. Use the actual byte length of the
+block. This service follows 3.030.002 ТО §6.9, tables 10–11 for the
+3.055.146 interface. Command B sends a motion code. F reads detailed
+status. Commands 8, 9, C and D initiate a transfer. Poll 4 until the
+reply changes from 1 to 2 (complete) or 3 (framing error). On a completed
+read, 4 puts the data byte on the information bus. It survives an
+intervening F in the interface register. The firmware supplies the
+length, compares bytes and verifies its own checksum.
+
+`byte_polls` and `rewind_polls` count extra busy replies. Set
+`at_beginning` to start with a latched rewind limit, `protected_media`
+for the write interlock, or `bad_frame` for a separator fault at frame
+one or a later data frame. `loss_at` drops drive readiness on a numbered
+transfer command. `disconnect_after` simulates loss of the interface
+after a number of answered transactions. In the latter case the CPU
+observes a timeout, with W1 clear. A command client outside the CPU
+can check `iskra_tape_connected` before issuing another command.
+
+The service models forward transfer, stop and rewind only. A request
+beyond the block stays busy. It does not predict physical media timing,
+the ninth bit, end markers, or reverse playback. Use the separate
+fixed-zone service for the standard П7 TAP workflow.
+
 `crb.h` maps asserted tracks to bits using 3.060.048 ТО table 3.
 The nine slots of §3.21.1 are interpreted as eight data bits and parity.
 Both bit order and parity are selectable. Hardware interchange is unverified.

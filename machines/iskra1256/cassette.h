@@ -45,6 +45,21 @@ static inline bool iskra_transport_move(iskra_transport *d, iskra_motion motion,
   return true;
 }
 
+/* Optional П12 service for a single forward block. 3.030.002 ТО §6.9,
+ * tables 10 and 11. Durations count extra busy replies, not CPU cycles.
+ * The first separator is frame 1. Data bytes start at frame 2. A nonzero
+ * bad_frame models a misplaced separator on each read. A nonzero loss_at
+ * drops ready on that transfer command (8, 9, C or D) after attachment.
+ * disconnect_after cuts the bus after N answered transactions (0 disables
+ * the cut). This is separate from the drive dropping its ready line. */
+typedef struct {
+  unsigned byte_polls, rewind_polls, bad_frame, loss_at, disconnect_after;
+  bool at_beginning, protected_media;
+  unsigned remaining, rewind_left, transfers, answered;
+  bool rewinding, offline;
+  uint8_t active, pending, data_register;
+} iskra_p12;
+
 /* Logical 005-33 media. Caller supplies capacity bytes of storage. */
 typedef struct {
   uint8_t *data;
@@ -53,7 +68,14 @@ typedef struct {
   uint8_t buffer[256], status;
   bool writing, reading;
   iskra_transport *drive; /* NULL keeps instantaneous operation. */
+  iskra_p12 *p12; /* NULL retains the fixed-size TAP service. */
 } iskra_tape;
+
+/* A disconnected unit cannot acknowledge even a status request. */
+static inline bool iskra_tape_connected(const iskra_tape *t) {
+  return !t->p12 || !t->p12->disconnect_after ||
+         t->p12->answered < t->p12->disconnect_after;
+}
 
 static inline bool iskra_tape_bot(const iskra_tape *t) { return !t->position; }
 static inline bool iskra_tape_eot(const iskra_tape *t) { return t->position==t->length; }
@@ -78,10 +100,99 @@ static inline void iskra_tape_byte(iskra_tape *t) {
   }
 }
 
+/* The block length belongs to the sender. A command B carrying 00 or 08
+ * stops transfer. Neither the 256-byte TAP convention nor the number of
+ * bytes or checksum sent by a specific ROM enters the controller. */
+static inline uint8_t iskra_p12_command(iskra_tape *t, unsigned cmd, uint8_t out, uint8_t *in) {
+  iskra_p12 *p=t->p12;
+  if (!t->data || t->drive || t->position>t->length || t->length>t->capacity) return 0;
+  if (!iskra_tape_connected(t)) return 0;
+  ++p->answered;
+  switch (cmd) {
+  case 0: return 2;
+  case 1:
+    p->at_beginning=false;
+    p->rewinding=t->reading=t->writing=false;
+    p->active=0;
+    p->data_register=0;
+    t->status=2;
+    return 2;
+  case 11:
+    if (out!=0 && out!=4 && out!=8 && out!=12 && out!=15) return 0;
+    p->rewinding=out==15;
+    p->rewind_left=p->rewind_polls;
+    p->at_beginning=false;
+    p->active=0;
+    t->status=2;
+    t->writing=out==4 && !p->protected_media && !p->offline;
+    t->reading=out==12 && !p->offline;
+    return 2;
+  case 15:
+    if (p->rewinding && !p->offline) {
+      if (p->rewind_left) --p->rewind_left;
+      else {
+        p->rewinding=false;
+        p->at_beginning=true;
+        t->position=0;
+      }
+    }
+    *in=(uint8_t)((p->offline ? 0 : 1) | (p->at_beginning ? 2 : 0) |
+        (p->rewinding || t->reading || t->writing ? 8 : 0) |
+        (p->protected_media ? 16 : 0));
+    return 2;
+  case 8: case 9: case 12: case 13:
+    if (p->active) return 1;
+    if (++p->transfers==p->loss_at && p->loss_at) {
+      p->offline=true;
+      p->rewinding=t->reading=t->writing=false;
+    }
+    if (p->offline) return 1;
+    if ((cmd<12 && !t->writing) || (cmd>=12 && !t->reading)) return 0;
+    p->active=(uint8_t)cmd;
+    p->pending=out;
+    p->remaining=p->byte_polls;
+    t->status=1;
+    return 1;
+  case 4:
+    if (p->active && p->remaining) {
+      --p->remaining;
+      return 1;
+    }
+    if (p->active) {
+      unsigned op=p->active;
+      p->active=0;
+      t->status=2;
+      if (op==8 || op==9) {
+        if (t->position==t->capacity) t->status=1;
+        else {
+          t->data[t->position++]=p->pending;
+          t->length=t->position;
+        }
+      } else if (op==13 && p->bad_frame>1 && t->position==p->bad_frame-2) {
+        t->status=3;
+      } else if (op==12) {
+        /* Missing leading separator on a malformed block. */
+        if (p->bad_frame==1) t->status=3;
+        else if (t->position==t->length) t->status=1;
+      } else if (t->position==t->length) {
+        t->status=1;
+      } else {
+        p->data_register=t->data[t->position++];
+      }
+    }
+    /* Command 4 drives the data register on ИМ and status on МС.
+     * Command F selected extended status only for that transaction. */
+    *in=p->data_register;
+    return t->status;
+  default: return 0;
+  }
+}
+
 /* Logical bus replies inferred from ROM 320C, 3285, 3300.
  * A short write never replaces a zone. The firmware does its own file
  * framing, name search and program compilation. */
 static inline uint8_t iskra_tape_command(iskra_tape *t, unsigned cmd, uint8_t out, uint8_t *in) {
+  if (t->p12) return iskra_p12_command(t, cmd, out, in);
   if (!t->data || t->position > t->length || t->length > t->capacity ||
       (t->position | t->length) % 256) return 0;
   if (t->drive && !iskra_transport_ready(t->drive)) return 0;

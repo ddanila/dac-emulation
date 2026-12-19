@@ -121,7 +121,7 @@ static iskra_functional_result command(iskra_functional *m) {
   m->w2 = false;
   if (m->adc && m->device == 32) {
     m->acc = adc_command(m->adc, cmd, m->output, &m->input);
-  } else if (m->tape && (m->device & 127) == 8) {
+  } else if (m->tape && (m->device & 127) == 8 && iskra_tape_connected(m->tape)) {
     m->input = 0;
     m->acc = iskra_tape_command(m->tape, cmd, m->output, &m->input);
   } else if (m->printer && m->device == 12) {
