@@ -81,6 +81,28 @@ static uint8_t adc_command(iskra_adc *a, unsigned cmd, uint8_t out, uint8_t *in)
   return 0;
 }
 
+/* 015-30, table 3. Selection does not complete the pending operation.
+ * Fault is a reply of zero, unlike silence from an absent interface. */
+static iskra_functional_result daro_command(iskra_functional *m, unsigned cmd) {
+  iskra_daro *d = m->daro;
+  m->acc = 0;
+  if (cmd == 0) m->acc = 2;
+  else if (d->paper_out) return ISKRA_F_STEP;
+  else if (cmd == 1) {
+    d->remaining = d->reset_polls;
+    m->acc = 1;
+  } else if (cmd == 4) {
+    m->acc = d->remaining ? 1 : 2;
+    if (d->remaining) --d->remaining;
+  } else if (cmd >= 8 && cmd <= 10) {
+    m->acc = 1;
+    if (d->remaining) return ISKRA_F_STEP;
+    d->remaining = d->byte_polls;
+    return ISKRA_F_PRINT;
+  }
+  return ISKRA_F_STEP;
+}
+
 static iskra_functional_result command(iskra_functional *m) {
   unsigned cmd = m->acc;
   if (cmd == 13) m->polled = false;
@@ -103,6 +125,7 @@ static iskra_functional_result command(iskra_functional *m) {
     m->input = 0;
     m->acc = iskra_tape_command(m->tape, cmd, m->output, &m->input);
   } else if (m->printer && m->device == 12) {
+    if (m->daro) return daro_command(m, cmd);
     /* §5.10.5, ROM 3125/3148. Ready immediately. A one-byte
      * transmission uses the final-byte command on its own. */
     m->acc = cmd == 0 || cmd == 4 ? 2 : 0;

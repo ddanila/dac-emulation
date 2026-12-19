@@ -155,6 +155,20 @@ Set `printer` to attach a ready text printer at device 12. On
 The model accepts beginning, continuation and end commands from the ROM
 without simulating mechanical timing or paper sensors.
 
+For the [Искра 015-30 interface](https://retro-computer.ru/Lists/DocumentList/Attachments/6/ISKRA-1256%281982%29_BIF_015_30-DARO%20Printer%20Interface.pdf#page=5)
+also set `daro` to a caller-owned, zero-initialized `iskra_daro`.
+Table 3 distinguishes a completed command (2), a command in progress (1)
+and a fault (0). Set `reset_polls` and `byte_polls` to the number of busy
+status replies to return after initialization and after accepting each
+byte. Zero allows completion by the first status request. Command 0
+selects the interface without resetting this count. Setting `paper_out`
+causes a fault reply on subsequent operations. A disconnected interface
+gives no reply. A write with busy replies pending is ignored.
+
+This models the order of events. Poll counts are experiment inputs.
+The model makes no conversion to carriage or line feed times and
+does not simulate the marks on paper.
+
 Device 32 accepts an optional zero-initialized `iskra_adc` with two
 caller-supplied 512-byte buffers. Command 11 selects the ±5 V input on
 channel 1 or 2 (32 or 33) and rewinds that block. Commands 12 and 14

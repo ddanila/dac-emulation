@@ -147,6 +147,37 @@ static unsigned bus(iskra_functional *m, unsigned cmd, unsigned data) {
   return m->acc;
 }
 
+static void printer(void) {
+  uint8_t rom[16384] = {0x29};
+  iskra_functional m;
+  iskra_functional_init(&m, rom, NULL);
+  assert(!bus(&m, 0, 12) && !m.w1);
+  m.printer = true;
+  assert(bus(&m, 0, 12) == 2 && m.w1);
+  assert(bus(&m, 4, 0) == 2);
+
+  iskra_daro d = {.reset_polls=2, .byte_polls=1};
+  m.daro = &d;
+  assert(bus(&m, 1, 0) == 1);
+  assert(bus(&m, 4, 0) == 1);
+  assert(bus(&m, 0, 5) == 2 && bus(&m, 0, 12) == 2);
+  assert(bus(&m, 4, 0) == 1 && bus(&m, 4, 0) == 2);
+  for (unsigned cmd=8; cmd<=10; ++cmd) {
+    m.pc = 0;
+    m.acc = cmd;
+    m.output = 'A';
+    assert(iskra_functional_step(&m) == ISKRA_F_PRINT);
+    assert(m.w1 && m.acc == 1 && m.output == 'A');
+    assert(bus(&m, cmd, 'B') == 1); /* occupied, no second byte */
+    assert(bus(&m, 4, 0) == 1 && bus(&m, 4, 0) == 2);
+  }
+  d.paper_out = true;
+  assert(bus(&m, 4, 0) == 0 && m.w1);
+  assert(bus(&m, 10, 'A') == 0 && m.w1);
+  m.printer = false;
+  assert(!bus(&m, 0, 12) && !m.w1);
+}
+
 static void acquisition(void) {
   uint8_t rom[16384] = {0x29};
   iskra_functional m;
@@ -255,6 +286,7 @@ int main(void) {
   cassette_test();
   observations();
   acquisition();
+  printer();
   display();
   guarded_reads();
   decimal_call();

@@ -13,6 +13,13 @@ typedef struct {
   bool active;
 } iskra_adc;
 
+/* Optional device 12 handshake for Искра 015-30. Durations count
+ * status requests returning "in progress", not elapsed time. */
+typedef struct {
+  unsigned reset_polls, byte_polls, remaining;
+  bool paper_out;
+} iskra_daro;
+
 /* Optional per-step logical accesses in execution order. The largest
  * operation is a decimal instruction with 8 pairs of reads and 8 writes. */
 typedef enum { ISKRA_FETCH_OP, ISKRA_FETCH_ARG, ISKRA_LOOKUP,
@@ -38,6 +45,7 @@ typedef struct {
   iskra_observation *observe;
   iskra_tape *tape;
   iskra_adc *adc;
+  iskra_daro *daro; /* caller-owned, used when printer is attached */
   uint32_t ram_size;
   uint8_t ram[65536], acc, page, sp, device, output, input;
   uint16_t pc, bank, address, stack[16], written, fault;
