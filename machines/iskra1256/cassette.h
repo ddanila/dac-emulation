@@ -2,6 +2,7 @@
 #define ISKRA_CASSETTE_H
 
 #include "crb.h"
+#include "drive005.h"
 #include <stddef.h>
 #include <string.h>
 
@@ -69,6 +70,7 @@ typedef struct {
   bool writing, reading;
   iskra_transport *drive; /* NULL keeps instantaneous operation. */
   iskra_p12 *p12; /* NULL retains the fixed-size TAP service. */
+  iskra_drive005 *physical; /* Optional clocked electrical interface. */
 } iskra_tape;
 
 /* A disconnected unit cannot acknowledge even a status request. */
@@ -192,6 +194,7 @@ static inline uint8_t iskra_p12_command(iskra_tape *t, unsigned cmd, uint8_t out
  * A short write never replaces a zone. The firmware does its own file
  * framing, name search and program compilation. */
 static inline uint8_t iskra_tape_command(iskra_tape *t, unsigned cmd, uint8_t out, uint8_t *in) {
+  if (t->physical) return iskra_drive_call(t->physical,cmd,out,in);
   if (t->p12) return iskra_p12_command(t, cmd, out, in);
   if (!t->data || t->position > t->length || t->length > t->capacity ||
       (t->position | t->length) % 256) return 0;
