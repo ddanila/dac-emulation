@@ -410,11 +410,14 @@ static bool available(const iskra_machine *m) {
 
 /* Reject unsupported experimental inputs before capture. The private
  * read port leaves the modeled bus, timing and transaction stream intact. */
-static iskra_result check_alias(iskra_machine *m, iskra_bus bus) {
+static iskra_result check_capture(iskra_machine *m, iskra_bus bus) {
   iskra_state *s=&m->state;
   if (iskra_unresolved(bus.data)) return ISKRA_UNLISTED;
   if (bus.data==0x33 && !(s->seq.written & (1u<<s->seq.sp))) return ISKRA_NEED_STACK;
-  if (bus.data!=0x38 && bus.data!=0x3d && bus.data!=0x3e) return ISKRA_PROGRESS;
+  /* Check the whole selected decimal span before any byte is stored.
+   * Keep the original ALU stop for the documented instructions. */
+  bool decimal=s->experiment.decimal && (bus.data==0x35 || bus.data==0x36);
+  if (!decimal && bus.data!=0x38 && bus.data!=0x3d && bus.data!=0x3e) return ISKRA_PROGRESS;
   if (s->regs.rgcm.known!=255) return ISKRA_UNKNOWN_INPUT;
   unsigned a=255-s->regs.rgcm.value;
   if (bus.data==0x38) {
@@ -431,7 +434,8 @@ static iskra_result check_alias(iskra_machine *m, iskra_bus bus) {
       if (!iskra_memory_begin(&port,req) || !iskra_memory_answer(&port,&s->ram))
         return ISKRA_NEED_MEMORY_CONTROL;
       if (port.response.known!=255) return ISKRA_UNKNOWN_INPUT;
-      if ((port.response.data&15)>9 || (port.response.data>>4)>9) return ISKRA_ALIAS_DIGIT;
+      if ((port.response.data&15)>9 || (port.response.data>>4)>9)
+        return decimal ? ISKRA_NEED_ALU : ISKRA_ALIAS_DIGIT;
     }
   }
   return ISKRA_PROGRESS;
@@ -589,7 +593,7 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
   if (capture_due(old)) {
     if (!available(m)) return ISKRA_ROM_HOLE;
     if (old->experiment.retire && !old->experiment.probe_unlisted) {
-      iskra_result check=check_alias(m,iskra_machine_observe(m));
+      iskra_result check=check_capture(m,iskra_machine_observe(m));
       if (check!=ISKRA_PROGRESS) return check;
     }
     events = ISKRA_EV_CAPTURE;

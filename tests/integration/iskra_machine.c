@@ -478,14 +478,21 @@ static void library_test(void) {
   }
   assert(iskra_machine_init(&m,code,sizeof code,p));
   assert(iskra_machine_run(&m,100,1)==ISKRA_UNKNOWN_INPUT);
-  /* Hold a decimal read, restore it, then reject an invalid digit. */
+  /* A bad final source byte must not allow earlier destination writes. */
+  iskra_machine_power(&m);
+  for(unsigned i=0;i<12;i++) m.state.ram.cells[0][i]=(iskra_word){0,65535};
+  m.state.ram.cells[0][8].data=128; /* logical 01 */
+  m.state.ram.cells[0][11].data=0xff00;
+  assert(iskra_machine_run(&m,500,1)==ISKRA_NEED_ALU);
+  assert(!m.state.ram.cells[0][0].data && !m.state.bcd.phase);
+  /* A restored transaction still checks its live RAM response. */
   iskra_machine_power(&m);
   m.state.memory_ready=false;
-  m.state.ram.cells[0][0]=(iskra_word){255,65535};
-  m.state.ram.cells[0][8]=(iskra_word){0,65535};
+  for(unsigned i=0;i<12;i++) m.state.ram.cells[0][i]=(iskra_word){0,65535};
   assert(iskra_machine_run(&m,100,1)==ISKRA_MEMORY_WAIT);
   iskra_state saved=iskra_machine_save(&m);
   assert(saved.bcd.phase==1 && iskra_machine_load(&m,&saved));
+  m.state.ram.cells[0][0].data=255;
   m.state.memory_ready=true;
   assert(iskra_machine_run(&m,100,1)==ISKRA_NEED_ALU);
   saved.experiment.decimal=false;
