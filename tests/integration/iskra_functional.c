@@ -323,7 +323,36 @@ static void logical_carry(void) {
   }
 }
 
+static void continuous_clock(void) {
+  uint8_t rom[16384] = {0x29, 0x28, 0x28, 0x29, 0x35, 0x36, 0x29, 0x29, 0x32};
+  iskra_functional m;
+  iskra_functional_init(&m, rom, NULL);
+  m.device = 1;
+  m.keys.selected = m.keys.armed = m.keys.irq_enable = true;
+  m.acc = 4;
+  assert(iskra_functional_step(&m) == ISKRA_F_WAIT && !m.ticks && !m.pc);
+  assert(iskra_run_until(&m, 1) == ISKRA_F_LIMIT);
+  assert(m.ticks == 16 && m.acc == 1 && m.keys.armed && m.pc == 1);
+  assert(iskra_run_until(&m, 29) == ISKRA_F_LIMIT && !m.w2);
+  assert(iskra_tap(&m, 0x86) && !iskra_tap(&m, 4));
+  assert(iskra_run_until(&m, 42) == ISKRA_F_LIMIT && m.w2);
+  m.acc = 4;
+  assert(iskra_run_until(&m, 58) == ISKRA_F_LIMIT && m.input == 0x86);
+  m.acc = 7;
+  assert(iskra_run_until(&m, 121) == ISKRA_F_LIMIT && m.pc == 5);
+  assert(iskra_run_until(&m, 621) == ISKRA_F_LIMIT && m.pc == 6);
+  m.keys.selected = false;
+  m.device = 5;
+  m.acc = 9;
+  assert(iskra_run_until(&m, 687) == ISKRA_F_DISPLAY && m.ticks == 637);
+  m.device = 63;
+  m.acc = 4;
+  assert(iskra_run_until(&m, 687) == ISKRA_F_LIMIT && !m.w1);
+  assert(iskra_run_until(&m, 700) == ISKRA_F_OPCODE && m.ticks == 687);
+}
+
 int main(void) {
+  continuous_clock();
   logical_carry();
   cassette_test();
   p12_test();

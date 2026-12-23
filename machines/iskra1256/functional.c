@@ -116,7 +116,7 @@ static iskra_functional_result command(iskra_functional *m) {
     return ISKRA_F_STEP;
   }
   iskra_reply reply = iskra_keyboard_command(&m->keys, (uint8_t)cmd, m->output);
-  if (m->device == 1 && cmd == 4 && reply.status == 1) return ISKRA_F_WAIT;
+  if (!m->continuous && m->device == 1 && cmd == 4 && reply.status == 1) return ISKRA_F_WAIT;
   m->w1 = true;
   m->w2 = false;
   if (m->adc && m->device == 32) {
@@ -176,10 +176,28 @@ static void memory(iskra_functional *m, unsigned op, unsigned operand) {
   }
 }
 
+/* 3.030.002 ТО table 1, in tenths of a microsecond. Use the
+ * answered/timeout endpoints for IO and round 6.25 us per decimal byte.
+ * No RAM refresh stalls or CRT oscillator are modeled. */
+static unsigned duration(unsigned op, unsigned acc, bool answered) {
+  static const uint8_t fixed[32] = {
+    28,28,28,26,34,32,34,13,13,0,0,0,28,28,28,28,
+    40,13,0,0,0,0,0,0,0,0,0,16,0,0,0,13
+  };
+  if (op < I_XOR) return 26;
+  if (op == I_IO) return answered ? 16 : 50;
+  if (op == I_BCDADD || op == I_BCDSUB) return (125 * (8 - (acc & 7)) + 1) / 2;
+  if (op < I_SUB_B) return fixed[op - I_XOR];
+  if ((op & 0xf8) == I_K) return 13;
+  if (op >= 0x78 && (op & 8) && (op & 0x30)) return op >= I_STORE_B ? 36 : 40;
+  return 20;
+}
+
 iskra_functional_result iskra_functional_step(iskra_functional *m) {
   unsigned pc = m->pc, page = pc & 0x3f00;
   if (m->observe) m->observe->count = 0;
   if (!available(m, pc, ISKRA_FETCH_OP)) return ISKRA_F_HOLE;
+  unsigned old_acc = m->acc;
   unsigned raw = m->image[pc], op = iskra_semantic(raw), next = iskra_next(pc, 1), operand = 0;
   iskra_functional_result result = ISKRA_F_STEP;
   if (iskra_operand(op)) {
@@ -214,7 +232,7 @@ iskra_functional_result iskra_functional_step(iskra_functional *m) {
     m->acc = m->input;
     m->input = 0;
   } else if (op == I_POLL) {
-    if (m->polled && !m->keys.request) return ISKRA_F_WAIT;
+    if (!m->continuous && m->polled && !m->keys.request) return ISKRA_F_WAIT;
     m->polled = !m->keys.request;
     m->w1 = true;
     m->w2 = m->keys.request;
@@ -267,6 +285,7 @@ iskra_functional_result iskra_functional_step(iskra_functional *m) {
     memory(m, op, operand);
   } else return ISKRA_F_OPCODE;
   m->pc = (uint16_t)next;
+  if (m->continuous) m->ticks += duration(op, old_acc, m->w1);
   ++m->instructions;
   return result;
 }
@@ -277,4 +296,23 @@ iskra_functional_result iskra_functional_run(iskra_functional *m, size_t budget)
     if (result != ISKRA_F_STEP) return result;
   }
   return ISKRA_F_LIMIT;
+}
+
+iskra_functional_result iskra_run_until(iskra_functional *m, uint64_t deadline) {
+  m->continuous = true;
+  while (m->ticks < deadline) {
+    iskra_functional_result r = iskra_functional_step(m);
+    if (r != ISKRA_F_STEP) return r;
+  }
+  return ISKRA_F_LIMIT;
+}
+
+bool iskra_tap(iskra_functional *m, unsigned code) {
+  unsigned key = (code & 127) + 1;
+  if (!m->keys.armed || code > 255 || key >= ISKRA_RESET) return false;
+  if (code & 128) iskra_contact(&m->keys, ISKRA_SHIFT, true);
+  iskra_contact(&m->keys, key, true);
+  iskra_contact(&m->keys, key, false);
+  if (code & 128) iskra_contact(&m->keys, ISKRA_SHIFT, false);
+  return true;
 }

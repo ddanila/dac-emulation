@@ -52,6 +52,9 @@ typedef struct {
   bool w1, w2, polled, printer;
   iskra_keyboard keys;
   uint64_t instructions;
+  /* Opt in after scripted startup. Only continuous retirements count. */
+  bool continuous;
+  uint64_t ticks; /* nominal 0.1 microseconds */
 } iskra_functional;
 
 typedef enum {
@@ -65,4 +68,11 @@ iskra_functional_result iskra_functional_step(iskra_functional *);
 /* Stop on a display or printer byte (output), keyboard wait, fault or budget. */
 iskra_functional_result iskra_functional_run(iskra_functional *, size_t budget);
 
+/* Run to the first instruction boundary at or past an absolute deadline.
+ * Resume with the SAME deadline after draining display or printer output.
+ * Returns LIMIT on reaching it. Also use a deadline for each scheduled
+ * contact, then tap at that boundary. No host input queue or auto-repeat. */
+iskra_functional_result iskra_run_until(iskra_functional *, uint64_t deadline);
+/* Firmware scan code, including optional shift bit. False if not armed. */
+bool iskra_tap(iskra_functional *, unsigned code);
 #endif
