@@ -2,6 +2,7 @@
 #define ISKRA_FUNCTIONAL_H
 
 #include "keyboard.h"
+#include "analog.h"
 #include <stddef.h>
 
 #include "cassette.h"
@@ -45,6 +46,7 @@ typedef struct {
   iskra_observation *observe;
   iskra_tape *tape;
   iskra_adc *adc;
+  iskra_analog *analog; /* timed converters, caller-owned */
   iskra_daro *daro; /* caller-owned, used when printer is attached */
   uint32_t ram_size;
   uint8_t ram[65536], acc, page, sp, device, output, input;

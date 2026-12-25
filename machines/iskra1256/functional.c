@@ -119,7 +119,11 @@ static iskra_functional_result command(iskra_functional *m) {
   if (!m->continuous && m->device == 1 && cmd == 4 && reply.status == 1) return ISKRA_F_WAIT;
   m->w1 = true;
   m->w2 = false;
-  if (m->adc && m->device == 32) {
+  if (m->analog && iskra_connected(m->analog,m->device)) {
+    reply=iskra_analog_io(m->analog,m->device,cmd,m->output);
+    m->input=reply.data;
+    m->acc=(uint8_t)reply.status;
+  } else if (m->adc && m->device == 32) {
     m->acc = adc_command(m->adc, cmd, m->output, &m->input);
   } else if (m->tape && (m->device & 127) == 8 && iskra_tape_connected(m->tape)) {
     m->input = 0;
@@ -174,23 +178,6 @@ static void memory(iskra_functional *m, unsigned op, unsigned operand) {
     if (nibble) value = (value >> shift) & 15;
     arithmetic(m, value, op >= I_SUB_B && op < I_ADD_B);
   }
-}
-
-/* 3.030.002 ТО table 1, in tenths of a microsecond. Use the
- * answered/timeout endpoints for IO and round 6.25 us per decimal byte.
- * No RAM refresh stalls or CRT oscillator are modeled. */
-static unsigned duration(unsigned op, unsigned acc, bool answered) {
-  static const uint8_t fixed[32] = {
-    28,28,28,26,34,32,34,13,13,0,0,0,28,28,28,28,
-    40,13,0,0,0,0,0,0,0,0,0,16,0,0,0,13
-  };
-  if (op < I_XOR) return 26;
-  if (op == I_IO) return answered ? 16 : 50;
-  if (op == I_BCDADD || op == I_BCDSUB) return (125 * (8 - (acc & 7)) + 1) / 2;
-  if (op < I_SUB_B) return fixed[op - I_XOR];
-  if ((op & 0xf8) == I_K) return 13;
-  if (op >= 0x78 && (op & 8) && (op & 0x30)) return op >= I_STORE_B ? 36 : 40;
-  return 20;
 }
 
 iskra_functional_result iskra_functional_step(iskra_functional *m) {
@@ -285,7 +272,11 @@ iskra_functional_result iskra_functional_step(iskra_functional *m) {
     memory(m, op, operand);
   } else return ISKRA_F_OPCODE;
   m->pc = (uint16_t)next;
-  if (m->continuous) m->ticks += duration(op, old_acc, m->w1);
+  if (m->continuous || m->analog) {
+    unsigned elapsed=iskra_duration(op,old_acc,m->w1);
+    if (m->continuous) m->ticks+=elapsed;
+    if (m->analog) iskra_analog_advance(m->analog,elapsed);
+  }
   ++m->instructions;
   return result;
 }

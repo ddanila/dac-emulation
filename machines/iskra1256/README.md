@@ -173,8 +173,21 @@ Device 32 accepts an optional zero-initialized `iskra_adc` with two
 caller-supplied 512-byte buffers. Command 11 selects the ±5 V input on
 channel 1 or 2 (32 or 33) and rewinds that block. Commands 12 and 14
 consume one byte each. This models the bus traffic for the 1988 two-channel
-acquisition routine. Other ranges, channels, conversion and timing remain
-unsupported. Leave `adc` null for a machine without the interface.
+acquisition routine. This compatibility source and the clocked converters are separate.
+Leave both pointers null on a machine without analog interfaces.
+
+Attach a zero-initialized `iskra_analog` to `analog` and set the installed
+mask for input 32 and outputs 36–39. Advance time by CPU retirement or
+call `iskra_analog_advance` on a standalone bench. Supply integer mV inputs
+at the current instant or route a channel to one of the outputs.
+3.048.115 ТО and 3.048.114 ПС give first-result bounds. The model repeats at 48 µs, samples at
+completion, rounds to the nearest step and changes the output after
+100 µs. It does not simulate amplifier error or overvoltage behavior.
+
+`connector005.h` provides marker placement for whole 005-33 media and
+a separate 005-36-01 fixture at 5.282.310. Use a dedicated drive instance
+for the external fixture. Its input is asserted connector functions, never
+a CPU command. External speed and stop times remain estimates.
 
 ### Instruction observations and address experiments
 
