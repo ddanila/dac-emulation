@@ -25,7 +25,7 @@ struct ural1 {
     bool omega, phi;
 
     /* Sequencing state, retained across calls. */
-    bool indexing, quotient_negative;
+    bool indexing, quotient_negative, equal_magnitudes;
     unsigned phase;
     uint64_t exponent, quotient;
 };

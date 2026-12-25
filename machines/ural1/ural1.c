@@ -66,36 +66,55 @@ static void multiply(struct ural1 *m, uint64_t x, bool accumulate)
     m->phi = accumulate && excess(m->s);
 }
 
-/* T47–51: the first difference precedes two batches of 18 shifts.
-   Work with absolute values, retaining the negative zero on cancellation.
-   A zero remainder thus produces a zero digit followed by ones. */
+/* T142: subtract the divisor magnitude from a positive dividend,
+   add it to a negative dividend. The divisor sign selects quotient
+   digits, never for the direction of the remainder update. */
 static bool divide(struct ural1 *m, uint64_t x)
 {
-    uint64_t d = x & MAG;
     if (!m->phase) {
-        uint64_t y = direct(m->s);
+        bool negative = m->s >> 36;
+        uint64_t a = (m->s << 6) | m->extra;
+        uint64_t divisor = (x & MAG) << 6;
         m->r = x;
-        m->phi = (y & MAG) >= d;
-        m->omega = false;
         m->quotient = 0;
-        m->quotient_negative = (x ^ y) & SIGN;
-        m->s = (y & MAG) + (MAIN ^ d);
-        m->s = (m->s & MAIN) + (m->s >> 37);
-        m->extra = m->s >> 36 ? 077 : 0;
+        m->quotient_negative = negative != (bool)(x & SIGN);
+        latch(m, add(a, negative ? divisor : ACC ^ divisor));
+        m->omega = false;
+        m->phi = negative == (bool)(m->s >> 36);
+        m->equal_magnitudes = m->s == MAIN;
     } else if (m->phase < 3) {
+        /* T102, T147: the 37-bit remainder and 36-bit quotient now
+           shift separately. The latter occupies extra and a 30-bit
+           shift register. Each digit precedes the next addition. */
+        uint64_t d = m->r & MAG;
+        bool divisor_sign = m->r & SIGN;
         for (unsigned i = 0; i < 18; ++i) {
-            bool negative = m->s >> 36;
-            m->quotient = (m->quotient << 1) | !negative;
-            uint64_t twice = ((m->s << 1) & MAIN) | negative;
-            uint64_t sum = twice + (negative ? d : MAIN ^ d);
+            uint64_t twice = ((m->s << 1) & MAIN) | (m->s >> 36);
+            bool sign = twice >> 36;
+            m->quotient = (m->quotient << 1) | (sign == divisor_sign);
+            uint64_t sum = twice + (sign ? d : MAIN ^ d);
             m->s = (sum & MAIN) + (sum >> 37);
         }
-        if (m->phase == 2 && !(m->s >> 36))
-            ++m->quotient;
+        if (m->phase == 2) {
+            /* T85, T149: one last digit without a shift. */
+            if ((m->s >> 36) == divisor_sign)
+                m->quotient = (m->quotient + 1) & WORD;
+            if (m->equal_magnitudes && !divisor_sign)
+                m->phi = !m->phi;
+        }
         m->extra = (m->quotient >> 30) & 077;
     } else {
-        uint64_t q = d ? (m->quotient & WORD) : 0;
-        latch(m, (q << 6) ^ (m->quotient_negative ? ACC : 0));
+        /* T149, T151: copy bit 36 into 37, toggle 37 on overflow and
+           decrement a negative quotient without end-around carry. */
+        uint64_t q = m->quotient;
+        bool negative = (bool)(q & SIGN) != m->phi;
+        if (!(m->r & MAG) || !q) {
+            /* Diagnostic zero divisor, or signed zero (K23 note 2). */
+            latch(m, m->quotient_negative ? ACC : 0);
+        } else {
+            latch(m, negative ? ((q | BIT(36)) << 6) - 1 : q << 6);
+        }
+        m->phi |= m->equal_magnitudes || !(m->r & MAG);
         m->r = 0;
         return true;
     }

@@ -54,9 +54,41 @@ static void division(void)
     assert(ural1_tact(&m).done);
     assert(m.s == SIGN * 13 / 16 && !m.r && !m.omega && m.pc == 2);
 
-    /* Exact integer rounding oracle for all small proper fractions. */
+    /* Negative dividend variant of T50. At the fourth shift the
+       remainder cancels to -0. The next shift leaves +7/16 and the
+       remaining digits are ones. The third tact rounds before the
+       fourth tact subtracts a unit (T85, T142, T147, T149, T151). */
+    m.drum[010] = 0533000;
+    ural1_fetch(&m, 0);
+    ural1_tact(&m);
+    ural1_tact(&m);
+    assert(m.s == SIGN * 21 / 256 && !m.extra && !m.phi);
+    ural1_tact(&m);
+    assert(m.s == SIGN * 7 / 16 && !m.extra && m.quotient == 0457777);
+    ural1_tact(&m);
+    assert(m.s == SIGN * 7 / 16 && m.extra == 046 && !m.omega);
+    assert(m.quotient == UINT64_C(0460000000000));
+    ural1_tact(&m);
+    assert(m.s == (NEG_ZERO ^ (SIGN * 13 / 16)) && m.extra == 077 && m.omega);
+
+    /* Equality produces -0 in the first difference. For two positive
+       operands φ flips at the end of tact three (T145, T149). */
+    m.drum[010] = m.drum[011];
+    m.response = URAL1_BLOCK;
+    ural1_fetch(&m, 0);
+    ural1_tact(&m);
+    ural1_tact(&m);
+    assert(m.s == NEG_ZERO && !m.phi);
+    ural1_tact(&m);
+    assert(!m.phi);
+    ural1_tact(&m);
+    assert(m.phi && m.extra == 040);
+    ural1_tact(&m);
+    assert(m.phi && m.s == SIGN);
+
+    /* Exact integer rounding oracle for small ratios below two. */
     for (unsigned d = 2; d <= 64; ++d) {
-        for (unsigned n = 0; n < d; ++n) {
+        for (unsigned n = 0; n < 2*d; ++n) {
             for (unsigned signs = 0; signs < 4; ++signs) {
                 m.drum[010] = n | ((signs & 1) << 17);
                 m.drum[011] = d | ((signs & 2) << 16);
@@ -66,7 +98,7 @@ static void division(void)
                 uint64_t q = (n * SIGN + d/2) / d;
                 bool negative = signs == 1 || signs == 2;
                 assert(m.s == (negative ? NEG_ZERO ^ q : q));
-                assert(!m.phi && m.omega == negative);
+                assert(m.phi == (n >= d) && m.omega == negative);
             }
         }
     }

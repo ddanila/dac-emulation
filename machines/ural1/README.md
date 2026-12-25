@@ -42,11 +42,20 @@ the more detailed transfers below.
 - T42–43 pp. 41–42 and T45 p. 43 give shifted partial products, six
   extra positions and final rounding. T47–51 pp. 45–48, T147 p. 134
   and T149 p. 136 give non-restoring division, two sets of 18 shifts
-  and the last quotient digit. Equality raises φ per T149 and K26
-  p. 251. T46 p. 44 explicitly mentions only larger dividends.
-  The division implementation computes magnitude and sign separately.
-  Intermediate remainders and extra positions are algorithmic observations,
-  especially for negative inputs. Ratios outside the single overflow
+  and the last quotient digit. T142 p. 130 selects direct or inverted
+  divisor magnitude by the dividend sign. T102 p. 96 routes carry
+  through all 43 positions in tact one and through 37 in tacts two
+  and three. The six extra positions then hold the top of the quotient
+  (T100 p. 94). T85 p. 81 adds a rounding unit if the last remainder
+  sign matches the divisor sign. T151 p. 138 decrements negative results
+  in tact four without cyclic carry. The model preserves the sign of a
+  zero quotient by parity (K23 note 2).
+- On equality the first difference is −0. T145 p. 132 and T149 p. 136
+  qualify the initial sign comparison by toggling φ in tact three for
+  positive divisors and setting φ unconditionally in tact four.
+  K26 p. 251 includes equality, while T46 p. 44 explicitly mentions
+  only larger dividends.
+  Ratios outside the single overflow
   position are diagnostic. R clears per K25–26 pp. 250–251.
 - T151 p. 138, T154 p. 140, T158 p. 143 and T162–163 pp. 146–147
   describe the result transfers to R for sign, shift and logic.
