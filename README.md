@@ -11,6 +11,8 @@ The additive [Journey observation ABI](common/runtime/journeys.md) exposes synch
 
 ## Status
 
+The [Ural-1](machines/ural1/README.md) core runs drum images one tact at a time. Use `make test-ural1` to build the native trace runner and run its core tests.
+
 The ordinary [PC 1715](machines/robotron1715/README.md) now has a separate
 headless CPU/memory/bus profile (runtime kind 3), with a native external-card
 attachment for Pico1715 modelling. It runs stock-ROM startup but does not yet

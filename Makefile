@@ -475,3 +475,16 @@ test-iskra-assembly: build/iskra-assembly-test
 build/iskra-assembly-test: tests/integration/iskra_assembly.c machines/iskra1256/assembly.c machines/iskra1256/assembly.h machines/iskra1256/isa.h
 	mkdir -p build
 	$(CC) -std=c11 -Wall -Wextra -Werror -Imachines/iskra1256 $(filter %.c,$^) -o $@
+
+URAL1 = machines/ural1/ural1.c machines/ural1/ural1.h
+build/ural1-run: runners/native/ural1_run.c $(URAL1)
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) -Imachines/ural1 $(CFLAGS) $(WARN) $(filter %.c,$^) -o $@
+
+build/ural1-test: tests/integration/ural1_test.c $(URAL1)
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) -Imachines/ural1 $(CFLAGS) $(WARN) $(filter %.c,$^) -o $@
+
+.PHONY: test-ural1
+test-ural1: build/ural1-run build/ural1-test
+	./build/ural1-test
