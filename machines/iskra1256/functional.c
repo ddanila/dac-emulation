@@ -59,6 +59,10 @@ static void decimal(iskra_functional *m, bool minus) {
     record(m,ISKRA_RAM_WRITE,n,result,255,true);
   }
   if (minus && base == 16) m->w2 = m->w1;
+  /* П2 D21/D22 hold both cell numbers and are the address latch.
+   * П5 D20.4 steps both halves between bytes, so the operand half ends
+   * at byte seven and a following К store uses this cell. */
+  m->address = (uint16_t)(((m->acc & 8) | 7) << 4 | (7 - offset));
   m->acc = 0;
 }
 

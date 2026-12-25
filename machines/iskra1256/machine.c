@@ -486,6 +486,8 @@ static iskra_result decimal_edge(iskra_state *s) {
     } else {
       ++d->src;
       ++d->dst;
+      /* П5 D20.4 counts D21 and D22 down together. Neither borrows. */
+      s->ao_n.value=(uint8_t)(s->ao_n.value-0x11);
       d->phase=1;
     }
   }
@@ -615,6 +617,8 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
           /* П4 D3 pin 5, active low. */
           .minus=!!(iskra_decode_byte(old->seq.rgm).p4_d3 & (1u<<5)),
           .borrow_or_carry=!!(control&128)};
+        /* П3 select 3: RgCM low half on bits 5-8, open inputs below. */
+        next.ao_n=(iskra_byte){((255-control)&15)<<4 | 15,255};
         next.second_bank=false;
       }
       events |= ISKRA_EV_COUNT;
