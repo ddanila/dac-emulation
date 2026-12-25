@@ -14,6 +14,9 @@ typedef struct iskra_p12_board {
   unsigned motion, request, status, sense;
   uint8_t rg1, rg2, divider, count, tracks, read_n, write_n;
   bool d6_1, d6_2, first, active;
+  /* Research strap on the undriven D42.1. Logical polarity after
+   * inversion. A bus reset leaves the external connection unchanged. */
+  bool serial_fill;
   uint64_t now;
   void (*trace)(const struct iskra_p12_board *, unsigned, unsigned, unsigned, void *);
   void *context;
@@ -75,7 +78,7 @@ static inline void iskra_p12_clock(iskra_p12_board *b) {
     b->write_n=0;
   } else {
     b->write_n=(b->rg2&1) ? 2 : 1;
-    b->rg2>>=1; /* D42 serial fill interpreted as logical zero */
+    b->rg2=(b->rg2>>1) | (b->serial_fill ? 128 : 0);
   }
   ++b->count;
 }
