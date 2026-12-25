@@ -11,6 +11,11 @@ typedef struct {
   uint64_t due;
 } iskra_output;
 
+/* Zero keeps the original completion-time model. The tolerance experiment
+ * lowers each magnitude threshold by half a step (not a calibration). */
+enum iskra_adc_model { ISKRA_ADC_IDEAL, ISKRA_ADC_SAR, ISKRA_ADC_SAR_TOLERANCE };
+typedef int (*iskra_voltage_fn)(void *context, unsigned channel, uint64_t tick);
+
 typedef struct {
   uint64_t now, next;
   int mv[32];                  /* external sources, indexed from zero */
@@ -20,6 +25,11 @@ typedef struct {
   uint8_t selector;
   uint16_t sample;             /* bit 9 sign, bits 8..0 magnitude */
   bool running, held;
+  enum iskra_adc_model model;
+  uint8_t phase, active;
+  uint16_t partial, trial;
+  iskra_voltage_fn voltage;
+  void *context;
 } iskra_analog;
 
 static inline bool iskra_connected(const iskra_analog *b, unsigned addr) {
@@ -33,22 +43,52 @@ static inline unsigned iskra_quantize(int mv, unsigned scale) {
   return (mv<0 ? 512u : 0u) | (n>511 ? 511 : n);
 }
 
+static inline int iskra_analog_level(const iskra_analog *b, unsigned ch, uint64_t at) {
+  unsigned link=b->loop[ch];
+  if (link && link<=4) {
+    const iskra_output *o=&b->out[link-1];
+    return o->due && at>=o->due ? o->target : o->mv;
+  }
+  return b->voltage ? b->voltage(b->context,ch,at) : b->mv[ch];
+}
+
+/* 3.048.115 ТО §§7.2.3–7.2.7, fig. 7. Events at phase ends.
+ * Equality retains the bit. Phase 14 leaves the finished code stable. */
+static inline void iskra_sar_step(iskra_analog *b) {
+  unsigned p=b->phase;
+  if (!p) {
+    b->active=b->selector;
+    b->partial=b->trial=0;
+  } else if (p==2 || (p>=5 && p<=13)) {
+    int mv=iskra_analog_level(b,b->active&31,b->next);
+    if (p==2) {
+      b->partial=mv<0 ? 512 : 0;
+      b->trial=256;
+    } else {
+      unsigned magnitude=mv<0 ? 0u-(unsigned)mv : (unsigned)mv;
+      unsigned scale=b->active&32 ? 10 : 1;
+      unsigned threshold=b->trial*scale;
+      if (b->model==ISKRA_ADC_SAR_TOLERANCE) threshold-=scale/2;
+      if (magnitude>=threshold) b->partial=(b->partial&512)|b->trial;
+      b->trial=p==13 ? 0 : (b->partial&511)|(4096u>>p);
+    }
+  } else if (p==15 && !b->held) b->sample=b->partial;
+  b->phase=(p+1)&15;
+  b->next+=30;
+}
+
 /* Complete samples before applying a change at the same instant.
  * A pending output takes effect at its deadline, even across a long idle. */
 static inline void iskra_analog_advance(iskra_analog *b, uint64_t ticks) {
   b->now+=ticks;
-  if (b->running && b->next<=b->now) {
+  if (b->running && b->model!=ISKRA_ADC_IDEAL) {
+    while (b->next<=b->now) iskra_sar_step(b);
+  } else if (b->running && b->next<=b->now) {
     /* 3.048.115 §7.2.7: sixteen 3 us steps after acquisition. */
     uint64_t last=b->now-(b->now-b->next)%480;
     b->next=last+480;
     if (!b->held) {
-      unsigned ch=b->selector&31, link=b->loop[ch];
-      int mv=b->mv[ch];
-      if (link && link<=4) {
-        iskra_output *o=&b->out[link-1];
-        mv=o->due && last>=o->due ? o->target : o->mv;
-      }
-      b->sample=iskra_quantize(mv,b->selector&32 ? 10 : 1);
+      b->sample=iskra_quantize(iskra_analog_level(b,b->selector&31,last),b->selector&32 ? 10 : 1);
     }
   }
   for (unsigned i=0;i<4;i++) {
@@ -69,12 +109,18 @@ static inline iskra_reply iskra_analog_io(iskra_analog *b, unsigned addr,
     case 1:
       b->held=b->running=false;
       b->selector=0; b->sample=0;
+      b->phase=b->active=0;
+      b->trial=b->partial=0;
+      b->next=0;
       break;
     case 11: {
       bool change=!b->running || ((b->selector^value)&31);
       b->selector=value&63;
+      /* A running SAR accepts a new selector at the next phase zero. */
+      if (b->running && b->model!=ISKRA_ADC_IDEAL) break;
       b->running=true;
       b->next=b->now+(change && !(value&32) ? 1000 : 500);
+      if (b->model!=ISKRA_ADC_IDEAL) b->next-=450;
       break;
     }
     case 12:
