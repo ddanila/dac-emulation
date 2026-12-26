@@ -124,6 +124,8 @@ static bool divide(struct ural1 *m, uint64_t x)
 
 static void store(struct ural1 *m, struct ural1_event *e, unsigned addr, bool full)
 {
+    if (m->drum_block)
+        return;
     uint64_t value = (direct(m->s) & MAG) | (m->s & SIGN);
     e->first = addr;
     e->writes = full ? 2 : 1;
@@ -163,7 +165,8 @@ static void fetch(struct ural1 *m, unsigned pc, uint32_t modifier)
 {
     m->pc = pc & 03777;
     uint32_t cmd = m->drum[m->pc] + modifier;
-    cmd = (cmd & 0777777) + (cmd >> 18);
+    while (cmd >> 18)
+        cmd = (cmd & 0777777) + (cmd >> 18);
     if ((cmd & 0400000) && m->indexing)
         cmd -= ~m->f & 03777;
     m->command = cmd & 0777777;
@@ -172,6 +175,241 @@ static void fetch(struct ural1 *m, unsigned pc, uint32_t modifier)
 void ural1_fetch(struct ural1 *m, unsigned entry)
 {
     fetch(m, entry, 0);
+    if (!m->stop && m->address_stop && m->pc == m->stop_address)
+        m->stop = URAL1_ADDRESS;
+}
+
+static struct ural1_zone *find_zone(struct ural1_media *media, unsigned number)
+{
+    for (unsigned i = 0; i < media->count; ++i)
+        if (media->zones[i].number == number)
+            return &media->zones[i];
+    return 0;
+}
+
+static struct ural1_zone *new_zone(struct ural1_media *media, unsigned number)
+{
+    if (media->count >= media->capacity || find_zone(media, number))
+        return 0;
+    struct ural1_zone *z = &media->zones[media->count++];
+    z->number = number;
+    z->count = 0;
+    return z;
+}
+
+static bool digits(const char *p, unsigned n, unsigned bits, uint64_t *value)
+{
+    *value = 0;
+    for (unsigned i = 0; i < n; ++i) {
+        unsigned d = p[i] - '0';
+        if (d >= (1u << bits) || d > 9)
+            return false;
+        *value = (*value << bits) | d;
+    }
+    return true;
+}
+
+/* UPT carries the marker and ten tracks. Decode only on transfer: the
+   31 address selects six octal tracks or the complete decimal interval. */
+static unsigned octal_tracks(uint64_t row)
+{
+    unsigned half = 0;
+    for (unsigned i = 0; i < 6; ++i)
+        half |= ((row >> (12 + 4*i)) & 7) << (3*i);
+    return half;
+}
+
+bool ural1_parse_tape(struct ural1_media *media, const char *text, bool magnetic)
+{
+    if (!media || !media->zones || !text)
+        return false;
+    media->count = 0;
+    struct ural1_zone *z = 0;
+    unsigned header = 0;
+    while (*text) {
+        const char *p = text;
+        while (*text && *text != '\n' && *text != '\r')
+            ++text;
+        unsigned n = text - p;
+        while (*text == '\n' || *text == '\r')
+            ++text;
+        if (!n || *p == '#')
+            continue;
+        uint64_t v;
+        if (magnetic) {
+            if (n == 9 && p[0] == 'z' && p[1] == 'o' && p[2] == 'n' &&
+                p[3] == 'e' && p[4] == ' ') {
+                if ((z && !z->count) || !digits(p+5, 4, 3, &v) || (v & ~01177u))
+                    return false;
+                z = new_zone(media, v);
+                if (!z)
+                    return false;
+            } else {
+                if (!z || (n != 6 && n != 12) || !digits(p, n, 3, &v) ||
+                    z->count + n/6 > 2048)
+                    return false;
+                if (n == 12)
+                    z->halves[z->count++] = v >> 18;
+                z->halves[z->count++] = v & 0777777;
+            }
+        } else {
+            if (n != 11 || p[0] != '8' || !digits(p+1, 10, 4, &v))
+                return false;
+            if (header) {
+                if (header == 3) {
+                    unsigned number = octal_tracks(v) >> 6;
+                    if (number < 2 || (v & ~UINT64_C(0x17700000)))
+                        return false;
+                    z = new_zone(media, number);
+                    if (!z)
+                        return false;
+                } else if (v) {
+                    return false;
+                }
+                --header;
+            } else if (v == UINT64_C(0x2000200000)) {
+                if (z && !z->count)
+                    return false;
+                header = 4;
+            } else {
+                if (!z || z->count == 2068)
+                    return false;
+                z->rows[z->count++] = v;
+            }
+        }
+    }
+    return !header && z && z->count;
+}
+
+static bool interlocked(const struct ural1 *m)
+{
+    return m->device == URAL1_PUNCH ? m->stop_punch : m->stop_magnetic;
+}
+
+static void select_zone(struct ural1 *m, unsigned selector)
+{
+    m->zone = selector & 07777;
+    m->progress = m->length = 0;
+    switch ((selector >> 12) & 037) {
+    case 1: m->device = URAL1_PUNCH; break;
+    case 2: m->device = URAL1_PLAY; break;
+    case 3: m->device = URAL1_RECORD; break;
+    default: m->stop = URAL1_UNSUPPORTED; return;
+    }
+    m->seeking = true;
+    if (interlocked(m))
+        m->stop = URAL1_INTERLOCK;
+}
+
+void ural1_initial_start(struct ural1 *m)
+{
+    ural1_reset(m);
+    m->stop = URAL1_RUNNING;
+    m->initial = true;
+    m->origin = 0;
+    m->decoder = 031;
+    m->original = 0310002;
+    m->start = 2;
+    m->pc = 1;
+    m->command = 2;  /* M106, during initial zone search */
+    select_zone(m, 0010002);
+}
+
+/* M139–142. One logical search and one data item per following tact.
+   No motor or drum timing is implied. */
+static bool group_tact(struct ural1 *m, struct ural1_event *e)
+{
+    bool punch = m->device == URAL1_PUNCH;
+    bool record = m->device == URAL1_RECORD;
+    unsigned width = (m->start & 04000) ? 2 : 1;
+    struct ural1_media *media = punch ? &m->punched : &m->magnetic;
+    struct ural1_zone *z = find_zone(media, m->zone);
+    if (!media->zones) {
+        m->stop = URAL1_MEDIA_ERROR;
+        return false;
+    }
+    if (record && (!media->writable || m->magnetic_block)) {
+        m->stop = URAL1_PROTECTED;
+        return false;
+    }
+    if (m->seeking) {
+        if ((m->zone & ~(punch ? 0177u : 01177u)) ||
+            (!z && (!record || media->count >= media->capacity))) {
+            m->stop = URAL1_MEDIA_ERROR;
+            return false;
+        }
+        if (m->initial) {
+            m->pc = 2;
+            m->command = 010;
+        } else {
+            fetch(m, m->pc + 1, 0);
+        }
+        unsigned end = m->command & 03777;
+        m->length = ((end - m->start) & 03777) + width;
+        if ((width == 2 && ((m->start | end) & 1)) ||
+            (record && m->length > (width == 2 ? 03774u : 03772u))) {
+            m->stop = URAL1_UNSUPPORTED;
+            return false;
+        }
+        if (!record && z->count < m->length / (punch ? width : 1)) {
+            m->stop = URAL1_MEDIA_ERROR;
+            return false;
+        }
+        /* Z11 and Z13: signed packed decimal has an implicit low zero.
+           Validate only the selected intervals, before the first write. */
+        if (punch && width == 2) {
+            for (unsigned i = 0; i < m->length / 2; ++i) {
+                if (z->rows[i] & UINT64_C(0xb000000001)) {
+                    m->stop = URAL1_MEDIA_ERROR;
+                    return false;
+                }
+            }
+        }
+        if (record)
+            m->command = (m->command & 04000) | ((end + 4) & 03777);
+        m->seeking = false;
+        return false;
+    }
+
+    unsigned a = (m->start + m->progress) & 03777;
+    if (record) {
+        for (unsigned i = 0; i < width; ++i)
+            m->recording[m->progress+i] = m->drum[a+i];
+    } else if (!m->drum_block) {
+        e->first = a;
+        e->writes = width;
+        if (punch) {
+            uint64_t row = z->rows[m->progress / width];
+            if (width == 1) {
+                m->drum[a] = octal_tracks(row);
+            } else {
+                uint64_t packed = ((row >> 1) & MAG) | (row & BIT(38) ? SIGN : 0);
+                m->drum[a] = packed >> 18;
+                m->drum[a+1] = packed & 0777777;
+            }
+        } else {
+            for (unsigned i = 0; i < width; ++i)
+                m->drum[a+i] = z->halves[m->progress+i];
+        }
+    }
+    m->progress += width;
+    if (m->progress < m->length)
+        return false;
+    if (record) {
+        if (!z)
+            z = new_zone(media, m->zone);
+        if (!z) {
+            m->stop = URAL1_MEDIA_ERROR;
+            return false;
+        }
+        for (unsigned i = 0; i < m->length; ++i)
+            z->halves[i] = m->recording[i];
+        z->count = m->length;
+        e->committed = true;
+    }
+    /* M142–143: suppress the erroneous extra 01 after a full transfer. */
+    m->device = URAL1_IDLE;
+    return true;
 }
 
 struct ural1_event ural1_tact(struct ural1 *m)
@@ -187,8 +425,21 @@ struct ural1_event ural1_tact(struct ural1 *m)
         x |= m->drum[addr+1];
     unsigned next = m->pc + 1;
     uint32_t modifier = 0;
-    if (!m->phase)
+    if (m->device) {
+        if (!group_tact(m, &event))
+            return event;
+        next = m->initial ? 2 : m->pc + 1;
+        m->initial = false;
+        goto finish;
+    }
+    if (!m->phase) {
+        m->origin = m->pc;
+        m->original = m->command;
+        m->decoder = op;
+        if (m->print_mode == 1)
+            goto finish;
         m->phi = false;
+    }
 
     switch (op) {
     case 000: case 027: case 033: case 035: case 036:
@@ -282,23 +533,118 @@ struct ural1_event ural1_tact(struct ural1 *m)
             modifier ^= 0377777;
         break;
     case 031:
-        m->stop = URAL1_UNSUPPORTED;
+        m->start = m->command & 07777;
+        fetch(m, next, 0);
+        select_zone(m, m->command);
         return event;
     case 032:
-        event.output = URAL1_PRINT;
-        event.value = direct(m->s);
+        event = ural1_print(m);
+        if (!m->count_groups)
+            ++m->print_count;
         break;
     case 034:
         event.output = URAL1_FEED;
+        if (m->count_groups)
+            ++m->print_count;
         break;
     }
+    m->phi_lamp |= m->phi;
     if (m->phi && m->response != URAL1_BLOCK) {
         ++next;
         if (m->response == URAL1_STOP)
             m->stop = URAL1_OVERFLOW;
     }
+finish:
+    if (m->print_mode) {
+        event.listing = true;
+        event.address = m->origin;
+        event.instruction = m->original;
+        event.result = m->print_mode == 2;
+        event.accumulator = direct(m->s);
+        event.perforate = m->perforate;
+    }
     m->phase = 0;
-    fetch(m, next, modifier);
+    /* M102: when clearing is inhibited the command register adds. */
+    if (m->hold_command)
+        modifier += m->original;
+    fetch(m, m->repeat ? m->origin : next, modifier);
+    if (!m->stop && m->address_stop && m->pc == m->stop_address)
+        m->stop = URAL1_ADDRESS;
     event.done = true;
     return event;
+}
+
+void ural1_reset(struct ural1 *m)
+{
+    m->pc = m->f = m->phase = m->decoder = 0;
+    m->indexing = m->initial = m->seeking = false;
+    m->device = URAL1_IDLE;
+    m->zone = m->progress = m->length = 0;
+    m->stop = URAL1_PAUSED;
+}
+
+void ural1_clear_phi(struct ural1 *m)
+{
+    m->phi_lamp = false;
+}
+
+void ural1_pause(struct ural1 *m)
+{
+    if (!m->stop)
+        m->stop = URAL1_PAUSED;
+}
+
+void ural1_resume(struct ural1 *m)
+{
+    if (m->stop == URAL1_INTERLOCK && interlocked(m))
+        return;
+    if (m->stop != URAL1_UNSUPPORTED && m->stop != URAL1_MEDIA_ERROR)
+        m->stop = URAL1_RUNNING;
+}
+
+void ural1_erase(struct ural1 *m, bool left, bool right, unsigned milliseconds)
+{
+    if (left && right && milliseconds >= 1000)
+        for (unsigned i = 0; i < 2048; ++i)
+            m->drum[i] = 0;
+}
+
+void ural1_enter_number(struct ural1 *m, uint64_t number)
+{
+    transfer(m, number & WORD);
+}
+
+void ural1_enter_command(struct ural1 *m, unsigned command)
+{
+    if (!m->phase && !m->device)
+        m->command = command & 0777777;
+}
+
+uint64_t ural1_control(const struct ural1 *m)
+{
+    unsigned a = m->control_address & 03777;
+    uint64_t word = (uint64_t)m->drum[a] << 18;
+    return (m->control_address & 04001) == 04000 ? word | m->drum[a+1] : word;
+}
+
+struct ural1_event ural1_print(struct ural1 *m)
+{
+    return (struct ural1_event){
+        .output = URAL1_PRINT, .value = direct(m->s),
+        .decimal = m->panel_decimal && m->printer_decimal,
+        .perforate = m->perforate
+    };
+}
+
+struct ural1_event ural1_step(struct ural1 *m)
+{
+    struct ural1_event e = {0};
+    if (m->device || (m->print_mode != 1 && ((m->command >> 12) & 037) == 031))
+        return e;
+    ural1_resume(m);
+    do {
+        e = ural1_tact(m);
+    } while (!m->stop && !m->split && !e.done);
+    ural1_pause(m);
+    return e;
 }

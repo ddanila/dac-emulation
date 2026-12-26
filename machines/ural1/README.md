@@ -24,8 +24,45 @@ On `done=1`, PC and command describe the next fetch, including indexing
 and modification. Intermediate tacts hold PC and command. Each write
 reports a half-address and new contents, including unchanged values.
 Print and line advance are logical events. The trace ends on a machine
-stop or on reaching the budget. Group transfer (31) stops as unsupported.
-The runner excludes drum rotational delays and device mechanics.
+stop or on reaching the budget. The runner excludes drum rotational delays
+and device mechanics.
+
+## Replay with devices
+
+```sh
+build/ural1-run record.upt --max-tacts 3000 --magnetic-write --dump-magnetic build/library.umt
+build/ural1-run demo.upt --max-tacts 20000 --magnetic build/library.umt --resume-at 0005 --dump-drum build/demo.mem
+```
+
+These examples take external decks. A `.upt` starts with initial input.
+Use `--magnetic` with either input type. Writing requires `--magnetic-write`
+and a separate output path. Without a mounted image it starts with blank
+tape. The runner exports completed zones in number order. A blank tape
+produces no file, so use fresh paths. A drum dump contains the current
+counter and all 2048 halves. Each `--resume-at` consumes one matching
+executed 37 address in order, in octal, retaining its halt in the trace.
+
+`origin` and `original` name the instruction being executed, `decoder`
+its opcode. During a group transfer `device` indicates punched input (1),
+magnetic playback (2) or recording (3). It returns to idle (0) on
+completion. `zone`, `progress` and `length` remain available until the
+next selection. Counts are in drum halves. `committed` marks a completed
+recording. Missing or short zones stop with `media-error`, inhibited
+recordings with `protected`, unsupported endpoints with `unsupported`.
+
+The text formats follow the [research decks](https://github.com/ddanila/emural/tree/dbc8d26ac4fd760a90e571daaa72a971d3e6e750/library/media).
+Blank lines and lines beginning with `#` are ignored. UMT uses `zone XXXX`
+and twelve octal digits per word, with six for an unpaired half. UPT
+uses eleven digits per interval including the leading marker 8. The
+five header intervals are `82000200000`, a blank, the zone number
+(e.g. `80000200000`), then two blanks. Each blank is `80000000000`.
+Zone data includes any punched gap. The runner limits input tapes to
+4 MiB each.
+
+For embedding, give `ural1_parse_tape` fresh caller-owned storage with
+`capacity` zone slots. Set `writable` explicitly for recording. Keep
+the storage alive while mounted and finish or reset transfers before
+remounting. The C core has no process-wide state.
 
 ## Readings and limits
 
@@ -80,3 +117,54 @@ it emits a signed zero and φ. Odd full addresses use K23 note 4,
 reading one half and writing the low half. These conventions do not
 settle the alternatives in the
 [discrepancy register](https://github.com/ddanila/ural-1/blob/main/reference/discrepancies.csv).
+
+## Input and operator controls
+
+- Smolnikov M103 p. 102, M106 p. 105 and Zhdanyuk Z18–20 pp. 17–19
+  give initial input. During search the counter and command show 0001
+  and 00 0002. Zone 2 supplies seven halves to 0002–0010, then execution
+  starts at 0002. The model folds the implied jump into the final write.
+- M139–142 pp. 138–141 and K34 p. 258 table 8.1 give the three-command
+  group. The first selects start and width. The second selects punched
+  input (01), magnetic playback (02) or recording (03) and zone. The
+  third supplies the inclusive endpoint across drum wrap. The decoder
+  holds 31. Punched short input uses the low three bits of each of six
+  tracks. Full input uses nine tetrads with implicit low zero and a
+  separate sign (Z13–14 pp. 12–13 figs. 4–5). Magnetic heads use zones
+  0000–0177 and 1000–1177. The displayed recording end advances by four.
+- M142–143 pp. 141–142 describe a repeated endpoint selection on
+  full transfers, producing a false 01 and potentially φ. The core
+  implements the documented correction and issues no spurious addition.
+  Odd full endpoints remain unresolved. The diagnostic stop bounds the
+  run. The recording limit follows the M142 example with a maximum
+  3772 short halves or 3772 address span in full mode (octal). The units
+  remain uncertain.
+- Logical scheduling uses a selection tact for 31, one search tact and
+  one tact per item. Initial start begins in search. S, R and ω are
+  retained across the group as a modeling convention. A paused transfer
+  retains its place. Reset discards a pending recording, keeping the prior
+  zone intact. These are replay conventions. Z5 p. 4 excludes groups
+  from its pause guarantee.
+- Z4–6 pp. 3–5, M102–103 pp. 101–102 and M106 p. 105 describe both
+  erase buttons (one second here), drum and magnetic write inhibits,
+  stops before zone search, counter and loop reset, single step, repeat,
+  command accumulation and address stop before execution. Release a
+  tape interlock and call `ural1_resume` to search. `ural1_reset` leaves
+  drum, S, R and command intact. `ural1_step` excludes groups and
+  completes division and normalization unless `split` selects individual
+  tacts. The reported split normalization malfunction has no specified
+  numerical result and is not simulated. Use `ural1_tact` for debugging
+  within a group.
+- Z7–8 pp. 6–7 distinguish the φ lamp from overflow control.
+  `ural1_clear_phi` clears only the indication. Z12–15 pp. 11–14 and
+  M104–105 pp. 103–104 describe command and number entry and drum
+  inspection. To skip a tact enter a zero command and step. Use
+  `control_address` with `ural1_control` for the display. The model
+  aligns a selected short half high.
+- Z8–11 pp. 7–10 figs. 2–3, K34 p. 258 and M143 p. 142 give program
+  listing, direct-code output, decimal switches and counter selection.
+  `print_mode` 1 lists without executing, 2 reports the command and
+  resulting S. Both decimal switches must be on for packed decimal
+  output. `ural1_print` emits one S event. The peripheral receives data
+  and format flags including punch selection. Electrical supplies,
+  printer mechanics and physical perforation are outside this model.

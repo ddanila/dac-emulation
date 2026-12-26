@@ -141,10 +141,184 @@ static void control(void)
     assert(m.s == (1u << 18) && m.s == m.r && !m.omega);
 }
 
+static void punched(void)
+{
+    /* Synthetic two-zone deck. The decimal value is Z13 p.12. */
+    static const char deck[] =
+        "# First interval marks the zone\n"
+        "82000200000\n80000000000\n80000200000\n80000000000\n80000000000\n"
+        "80315724000\n80010004000\n80005724000\n80025724000\n"
+        "80320000000\n80340000000\n80370000000\n"
+        "82000200000\n80000000000\n80000400000\n80000000000\n80000000000\n"
+        "84937689432\n";
+    struct ural1_zone zones[2];
+    struct ural1 m = {.punched = {.zones = zones, .capacity = 2}, .stop_punch = true};
+    assert(!ural1_parse_tape(&m.punched, "82000200000", false));
+    assert(ural1_parse_tape(&m.punched, deck, false));
+    ural1_initial_start(&m);
+    assert(m.stop == URAL1_INTERLOCK && m.pc == 1 && m.command == 2);
+    ural1_resume(&m);
+    assert(m.stop == URAL1_INTERLOCK);
+    m.stop_punch = false;
+    ural1_resume(&m);
+    assert(!ural1_tact(&m).done && m.length == 7);
+    for (unsigned i = 0; i < 7; ++i) {
+        struct ural1_event e = ural1_tact(&m);
+        assert(e.writes == 1 && e.first == 2+i && e.done == (i == 6));
+    }
+    assert(m.pc == 2 && m.command == 0315724);
+    ural1_pause(&m);
+    assert(!ural1_step(&m).done && m.stop == URAL1_PAUSED && m.pc == 2);
+    ural1_resume(&m);
+    ural1_tact(&m);
+    assert(m.decoder == 031 && m.command == 0010004 && m.seeking);
+    ural1_tact(&m);
+    assert(m.pc == 4 && m.command == 05724 && m.decoder == 031);
+    struct ural1_event e = ural1_tact(&m);
+    assert(e.done && e.writes == 2 && e.first == 01724 && m.pc == 5);
+    ural1_tact(&m);
+    m.panel_decimal = true;
+    assert(!ural1_print(&m).decimal);
+    m.printer_decimal = true;
+    e = ural1_tact(&m);
+    assert(e.output == URAL1_PRINT && e.decimal && e.value == UINT64_C(0623355045031));
+    assert(m.print_count == 1);
+    m.count_groups = true;
+    assert(ural1_tact(&m).output == URAL1_FEED && m.print_count == 2);
+    ural1_tact(&m);
+    assert(m.stop == URAL1_HALT && m.decoder == 037);
+
+    /* Reject short input, a lost low digit bit and invalid sign tracks. */
+    m.drum[01724] = 7;
+    for (unsigned i = 0; i < 3; ++i) {
+        ural1_reset(&m);
+        ural1_resume(&m);
+        zones[1].count = i != 0;
+        zones[1].rows[0] = i == 1 ? 1 : UINT64_C(0x2000000000);
+        ural1_fetch(&m, 2);
+        ural1_tact(&m);
+        ural1_tact(&m);
+        assert(m.stop == URAL1_MEDIA_ERROR && m.drum[01724] == 7);
+    }
+}
+
+static void magnetic(void)
+{
+    struct ural1_zone zones[2];
+    struct ural1 m = {.magnetic = {.zones = zones, .capacity = 2},
+        .drum = {[010] = 0317776, 0031173, 04000, 0314020, 0021173, 022,
+                 [03776] = 0123456, 0765432, [0] = 0234567, 0654321},
+        .stop_magnetic = true, .s = SIGN-1, .response = URAL1_STOP};
+    assert(!ural1_parse_tape(&m.magnetic, "zone 0200\n000001", true));
+    assert(!ural1_parse_tape(&m.magnetic, "zone 0001\n000001\nzone 0001\n000002", true));
+    assert(ural1_parse_tape(&m.magnetic, "zone 0173\n000001\nzone 1173\n000002", true));
+    ural1_fetch(&m, 010);
+    ural1_tact(&m);
+    assert(m.stop == URAL1_INTERLOCK && m.device == URAL1_RECORD);
+    m.stop_magnetic = false;
+    ural1_resume(&m);
+    ural1_tact(&m);
+    assert(m.stop == URAL1_PROTECTED && !m.progress);
+    m.magnetic.writable = true;
+    m.magnetic_block = true;
+    ural1_resume(&m);
+    ural1_tact(&m);
+    assert(m.stop == URAL1_PROTECTED && zones[1].halves[0] == 2);
+    m.magnetic_block = false;
+    ural1_resume(&m);
+    ural1_tact(&m);
+    assert(m.command == 04004 && m.length == 4);
+    assert(!ural1_tact(&m).committed && m.progress == 2);
+    ural1_reset(&m);
+    assert(!m.device && !m.progress && zones[1].count == 1 && zones[1].halves[0] == 2);
+    ural1_resume(&m);
+    ural1_fetch(&m, 010);
+    for (unsigned i = 0; i < 3; ++i)
+        ural1_tact(&m);
+    ural1_pause(&m);
+    assert(!ural1_tact(&m).done && m.progress == 2 && zones[1].count == 1);
+    ural1_resume(&m);
+    assert(ural1_tact(&m).committed && m.pc == 013);
+    assert(zones[0].halves[0] == 1 && zones[1].count == 4);
+    assert(zones[1].halves[0] == 0123456 && zones[1].halves[3] == 0654321);
+    assert(!m.stop && !m.phi && m.s == SIGN-1);
+    for (unsigned i = 0; i < 4; ++i)
+        ural1_tact(&m);
+    assert(m.pc == 016 && !m.stop && !m.phi && m.s == SIGN-1);
+    for (unsigned i = 0; i < 4; ++i)
+        assert(m.drum[020+i] == m.drum[(03776+i) & 03777]);
+
+    m.drum_block = true;
+    m.drum[020] = 7;
+    ural1_fetch(&m, 013);
+    for (unsigned i = 0; i < 4; ++i)
+        assert(!ural1_tact(&m).writes);
+    assert(m.pc == 016 && m.drum[020] == 7);
+    m.drum[015] = 023;
+    ural1_fetch(&m, 013);
+    ural1_tact(&m);
+    ural1_tact(&m);
+    assert(m.stop == URAL1_UNSUPPORTED);
+}
+
+static void panel(void)
+{
+    struct ural1 m = {.drum = {[02740] = 0370000, 0200001, [0101] = 0034206}};
+    ural1_enter_command(&m, 0222740);
+    ural1_step(&m);
+    assert(m.stop == URAL1_PAUSED && m.pc == 02740 && m.command == 0370000);
+    m.print_mode = 1;
+    m.address_stop = true;
+    m.stop_address = 02741;
+    ural1_resume(&m);
+    struct ural1_event e = ural1_tact(&m);
+    assert(e.listing && !e.result && e.address == 02740 && e.instruction == 0370000);
+    assert(m.stop == URAL1_ADDRESS && m.command == 0200001 && m.decoder == 037);
+    m.print_mode = 2;
+    e = ural1_step(&m);
+    assert(e.listing && e.result && e.accumulator == (1u << 18));
+    m.print_mode = 0;
+    ural1_enter_number(&m, UINT64_C(0044206000000));
+    ural1_enter_command(&m, 0160101);
+    m.drum_block = true;
+    assert(!ural1_step(&m).writes && m.drum[0101] == 0034206);
+    m.drum_block = false;
+    ural1_enter_command(&m, 0160101);
+    assert(ural1_step(&m).writes == 1 && m.drum[0101] == 0044206);
+    m.control_address = 04100;
+    assert(ural1_control(&m) == 0044206);
+    ural1_erase(&m, true, false, 1500);
+    ural1_erase(&m, true, true, 999);
+    assert(m.drum[0101] == 0044206);
+    ural1_erase(&m, true, true, 1000);
+    assert(!m.drum[0101]);
+    m.repeat = m.hold_command = true;
+    ural1_enter_command(&m, 0200003);
+    unsigned pc = m.pc;
+    ural1_step(&m);
+    assert(m.pc == pc && m.command == 0200003);
+
+    m = (struct ural1){.drum = {0070010, 0070010, [010] = 0200000}, .split = true};
+    ural1_fetch(&m, 0);
+    assert(!ural1_step(&m).done && m.phase == 1);
+    m.split = false;
+    assert(ural1_step(&m).done && m.pc == 1);
+    assert(ural1_step(&m).done && m.pc == 2);
+    ural1_enter_number(&m, SIGN / 2);
+    ural1_enter_command(&m, 0010010);
+    ural1_step(&m);
+    assert(m.phi && m.phi_lamp);
+    ural1_clear_phi(&m);
+    assert(m.phi && !m.phi_lamp);
+}
+
 int main(void)
 {
     arithmetic();
     division();
     control();
+    punched();
+    magnetic();
+    panel();
     return 0;
 }

@@ -4,17 +4,24 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 static bool load(struct ural1 *m, FILE *image)
 {
     char line[128], tail;
     unsigned entry, addr, word;
+    bool seen[2048] = {false};
     if (!fgets(line, sizeof line, image) ||
+        strncmp(line, "entry ", 6) || strspn(line+6, "01234567") != 4 ||
         sscanf(line, "entry %4o %c", &entry, &tail) != 1 || entry > 03777)
         return false;
     while (fgets(line, sizeof line, image)) {
-        if (sscanf(line, "%4o %6o %c", &addr, &word, &tail) != 2 || addr > 03777)
+        if (strspn(line, "01234567") != 4 || line[4] != ' ' ||
+            strspn(line+5, "01234567") != 6 ||
+            sscanf(line, "%4o %6o %c", &addr, &word, &tail) != 2 ||
+            addr > 03777 || seen[addr])
             return false;
+        seen[addr] = true;
         m->drum[addr] = word;
     }
     ural1_fetch(m, entry);
@@ -23,7 +30,8 @@ static bool load(struct ural1 *m, FILE *image)
 
 static void report(const struct ural1 *m, struct ural1_event e)
 {
-    static const char *const reason[] = {"none", "halt", "overflow", "unsupported"};
+    static const char *const reason[] = {"none", "halt", "overflow", "unsupported",
+        "paused", "address", "interlock", "protected", "media-error"};
     printf("{\"pc\":%u,\"command\":%" PRIu32 ",\"s\":%" PRIu64 ",\"r\":%" PRIu64
            ",\"extra\":%u,\"omega\":%d,\"phi\":%d,\"f\":%u,\"done\":%d,"
            "\"stop\":\"%s\",\"writes\":[",
@@ -34,25 +42,103 @@ static void report(const struct ural1 *m, struct ural1_event e)
     printf("],\"io\":[");
     if (e.output)
         printf("[\"%s\",%" PRIu64 "]", e.output == URAL1_PRINT ? "print" : "feed", e.value);
-    puts("]}");
+    printf("],\"decoder\":%u,\"device\":%u,\"zone\":%u,\"progress\":%u,"
+           "\"length\":%u,\"committed\":%d,\"origin\":%u,\"original\":%u}\n",
+           m->decoder, m->device, m->zone, m->progress, m->length,
+           e.committed, m->origin, m->original);
+}
+
+static bool tape(struct ural1_media *media, const char *path, bool magnetic)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return false;
+    bool ok = false;
+    if (fseek(f, 0, SEEK_END) == 0) {
+        long size = ftell(f);
+        if (size > 0 && size <= 4 * 1024 * 1024 && fseek(f, 0, SEEK_SET) == 0) {
+            char *text = malloc(size + 1);
+            if (text && fread(text, 1, size, f) == (size_t)size && !memchr(text, 0, size)) {
+                text[size] = 0;
+                ok = ural1_parse_tape(media, text, magnetic);
+            }
+            free(text);
+        }
+    }
+    fclose(f);
+    return ok;
+}
+
+static bool dump_drum(const struct ural1 *m, const char *path)
+{
+    FILE *out = fopen(path, "w");
+    if (!out)
+        return false;
+    fprintf(out, "entry %04o\n", m->pc);
+    for (unsigned i = 0; i < 2048; ++i)
+        fprintf(out, "%04o %06" PRIo32 "\n", i, m->drum[i]);
+    bool ok = !ferror(out);
+    return !fclose(out) && ok;
+}
+
+static bool dump_magnetic(const struct ural1_media *media, const char *path)
+{
+    if (!media->count)
+        return true;
+    FILE *out = fopen(path, "w");
+    if (!out)
+        return false;
+    for (unsigned number = 0; number <= 01177; ++number) {
+        for (unsigned i = 0; i < media->count; ++i) {
+            const struct ural1_zone *z = &media->zones[i];
+            if (z->number != number)
+                continue;
+            fprintf(out, "zone %04o\n", number);
+            for (unsigned k = 0; k < z->count; ++k)
+                fprintf(out, "%06" PRIo32 "%s", z->halves[k],
+                        (k & 1) || k+1 == z->count ? "\n" : "");
+        }
+    }
+    bool ok = !ferror(out);
+    return !fclose(out) && ok;
+}
+
+static bool aliases(const char *a, const char *b)
+{
+    if (!a || !b)
+        return false;
+    struct stat x, y;
+    return !strcmp(a,b) || (!stat(a,&x) && !stat(b,&y) &&
+                            x.st_dev == y.st_dev && x.st_ino == y.st_ino);
 }
 
 int main(int argc, char **argv)
 {
-    struct ural1 machine = {0};
+    static struct ural1_zone punched[128], magnetic[256];
+    struct ural1 machine = {
+        .punched = {.zones = punched, .capacity = 128},
+        .magnetic = {.zones = magnetic, .capacity = 256}
+    };
     uint64_t budget = 0;
-    const char *path = NULL;
+    const char *path = NULL, *mount = NULL, *drum = NULL, *output = NULL;
+    unsigned stops[2048], count = 0, resume = 0;
     for (int i = 1; i < argc; ++i) {
         const char *arg = argv[i];
-        if (!strcmp(arg, "--max-tacts") || !strcmp(arg, "--keys")) {
-            if (++i == argc || !*argv[i] || argv[i][0] == '-')
+        if (!strcmp(arg, "--max-tacts") || !strcmp(arg, "--keys") ||
+            !strcmp(arg, "--resume-at")) {
+            bool octal = !strcmp(arg, "--resume-at");
+            if (++i == argc || argv[i][0] < '0' || argv[i][0] > '9')
                 goto usage;
             char *end;
             errno = 0;
-            uintmax_t value = strtoumax(argv[i], &end, 10);
+            uintmax_t value = strtoumax(argv[i], &end, octal ? 8 : 10);
             if (*end || errno || value > UINT64_MAX)
                 goto usage;
-            if (!strcmp(arg, "--keys")) {
+            if (octal) {
+                if (value > 03777 || count == 2048)
+                    goto usage;
+                stops[count++] = value;
+            } else if (!strcmp(arg, "--keys")) {
                 if (value > 127)
                     goto usage;
                 machine.keys = value;
@@ -63,31 +149,68 @@ int main(int argc, char **argv)
             machine.response = URAL1_STOP;
         } else if (!strcmp(arg, "--block-phi") && !machine.response) {
             machine.response = URAL1_BLOCK;
+        } else if (!strcmp(arg, "--magnetic-write")) {
+            machine.magnetic.writable = true;
+        } else if (!strcmp(arg, "--magnetic") && !mount && i+1 < argc) {
+            mount = argv[++i];
+        } else if (!strcmp(arg, "--dump-drum") && !drum && i+1 < argc) {
+            drum = argv[++i];
+        } else if (!strcmp(arg, "--dump-magnetic") && !output && i+1 < argc) {
+            output = argv[++i];
         } else if (!path && arg[0] != '-') {
             path = arg;
         } else {
             goto usage;
         }
     }
-    if (!path || !budget)
+    if (!path || !budget || (machine.magnetic.writable && !output) ||
+        aliases(drum,path) || aliases(drum,mount) || aliases(output,path) ||
+        aliases(output,mount) || aliases(output,drum))
         goto usage;
-    FILE *image = fopen(path, "r");
-    if (!image) {
-        perror(path);
+    if (mount && !tape(&machine.magnetic, mount, true)) {
+        fprintf(stderr, "%s: cannot load magnetic tape\n", mount);
         return 1;
     }
-    bool ok = load(&machine, image);
-    fclose(image);
-    if (!ok) {
-        fprintf(stderr, "%s: invalid drum image\n", path);
-        return 1;
+    const char *ext = strrchr(path, '.');
+    if (ext && !strcmp(ext, ".upt")) {
+        if (!tape(&machine.punched, path, false)) {
+            fprintf(stderr, "%s: cannot load punched tape\n", path);
+            return 1;
+        }
+        ural1_initial_start(&machine);
+    } else {
+        FILE *image = fopen(path, "r");
+        if (!image) {
+            perror(path);
+            return 1;
+        }
+        bool ok = load(&machine, image);
+        fclose(image);
+        if (!ok) {
+            fprintf(stderr, "%s: invalid drum image\n", path);
+            return 1;
+        }
     }
     while (budget-- && !machine.stop) {
         struct ural1_event event = ural1_tact(&machine);
         report(&machine, event);
+        if (machine.stop == URAL1_HALT && resume < count && stops[resume] == machine.origin) {
+            ++resume;
+            ural1_resume(&machine);
+        }
+    }
+    if (drum && !dump_drum(&machine, drum)) {
+        perror(drum);
+        return 1;
+    }
+    if (output && !dump_magnetic(&machine.magnetic, output)) {
+        perror(output);
+        return 1;
     }
     return fflush(stdout) || ferror(stdout);
 usage:
-    fputs("usage: ural1-run image.mem --max-tacts N [--stop-phi|--block-phi] [--keys MASK]\n", stderr);
+    fputs("usage: ural1-run image.mem|image.upt --max-tacts N [--stop-phi|--block-phi] "
+          "[--keys MASK] [--magnetic PATH] [--magnetic-write --dump-magnetic PATH] "
+          "[--resume-at OCTAL]... [--dump-drum PATH]\n", stderr);
     return 2;
 }
