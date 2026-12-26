@@ -127,8 +127,11 @@ settle the alternatives in the
 - M139–142 pp. 138–141 and K34 p. 258 table 8.1 give the three-command
   group. The first selects start and width. The second selects punched
   input (01), magnetic playback (02) or recording (03) and zone. The
-  third supplies the inclusive endpoint across drum wrap. The decoder
-  holds 31. Punched short input uses the low three bits of each of six
+  third supplies the inclusive endpoint across drum wrap. Z19–20
+  pp. 18–19 and M141 p. 140 distinguish the displays during ordinary
+  search. The counter holds the third address while the command register
+  shows the second line, switching to the third when the zone is found.
+  The decoder holds 31. Punched short input uses the low three bits of each of six
   tracks. Full input uses nine tetrads with implicit low zero and a
   separate sign (Z13–14 pp. 12–13 figs. 4–5). Magnetic heads use zones
   0000–0177 and 1000–1177. The displayed recording end advances by four.

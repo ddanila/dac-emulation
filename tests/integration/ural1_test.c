@@ -161,6 +161,7 @@ static void punched(void)
     assert(m.stop == URAL1_INTERLOCK);
     m.stop_punch = false;
     ural1_resume(&m);
+    assert(m.seeking && m.pc == 1 && m.command == 2); /* M106, before search completes */
     assert(!ural1_tact(&m).done && m.length == 7);
     for (unsigned i = 0; i < 7; ++i) {
         struct ural1_event e = ural1_tact(&m);
@@ -172,6 +173,7 @@ static void punched(void)
     ural1_resume(&m);
     ural1_tact(&m);
     assert(m.decoder == 031 && m.command == 0010004 && m.seeking);
+    assert(m.pc == 4); /* Z19–20, selector still displayed at the third address */
     ural1_tact(&m);
     assert(m.pc == 4 && m.command == 05724 && m.decoder == 031);
     struct ural1_event e = ural1_tact(&m);

@@ -342,7 +342,7 @@ static bool group_tact(struct ural1 *m, struct ural1_event *e)
             m->pc = 2;
             m->command = 010;
         } else {
-            fetch(m, m->pc + 1, 0);
+            fetch(m, m->pc, 0);
         }
         unsigned end = m->command & 03777;
         m->length = ((end - m->start) & 03777) + width;
@@ -535,6 +535,9 @@ struct ural1_event ural1_tact(struct ural1 *m)
     case 031:
         m->start = m->command & 07777;
         fetch(m, next, 0);
+        /* Z19–20, M141: keep the selector in the command register
+           during search, with the counter already at the endpoint line. */
+        m->pc = (next + 1) & 03777;
         select_zone(m, m->command);
         return event;
     case 032:
