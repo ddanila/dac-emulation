@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build DAC's original MIT diagnostic ROM and glyphs; no historical bytes."""
 from pathlib import Path
+import juku_classroom
 import json, hashlib
 OUT = Path(__file__).resolve().parents[1] / 'dist/demo'
 OUT.mkdir(parents=True, exist_ok=True)
@@ -83,6 +84,7 @@ juku[:len(video)] = video
 juku[len(video):len(video)+19] = j[:19]
 juku[len(video)+15] = len(video)+7
 (OUT/'juku.bin').write_bytes(juku)
+(OUT/'juku-classroom.bin').write_bytes(juku_classroom.build(video, letters))
 (OUT/'vjuga.bin').write_bytes(j)
 (OUT/'manifest.json').write_text(json.dumps({'license':'MIT','description':'Original DAC diagnostics; not historical firmware','sha256':{p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in OUT.glob('*.bin')}},indent=2)+'\n')
 print('Built original diagnostic ROMs and glyphs')

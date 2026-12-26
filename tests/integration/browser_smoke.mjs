@@ -193,3 +193,38 @@ assert.equal(wasm._dac_state_size(plain1715),0);
 assert.equal(wasm._dac_reset(plain1715),0);
 wasm._dac_destroy(plain1715);
 console.log('PASS WASM plain PC1715 headless profile and unsupported-device boundaries');
+
+// Inspect guest scanout. A mistake is replaced in the same slot and holding
+// J must not fill the next slot before a complete released matrix sweep.
+{
+ const lesson=wasm._dac_create(0);
+ assert.equal(load(lesson,0,await read('juku-classroom.bin')),0);
+ assert.equal(wasm._dac_power(lesson,1),0);
+ function settle(n=3){while(n--)wasm._dac_run(lesson,100000);return pixels(lesson);}
+ function area(x,y,w,h){
+   const frame=pixels(lesson),stride=wasm._dac_width(lesson);
+   return Array.from({length:h},(_,i)=>frame.slice(((y+i)*stride+x)*4,((y+i)*stride+x+w)*4));
+ }
+ const initial=settle(8),empty=area(136,150,8,14),message=area(128,180,72,14);
+ function press(key){
+   assert.equal(wasm._dac_key(lesson,key.charCodeAt(0),1),0);
+   settle();
+   assert.equal(wasm._dac_key(lesson,key.charCodeAt(0),0),0);
+   settle();
+ }
+ press('a');
+ const wrong=area(104,150,8,14);
+ assert.notDeepEqual(wrong,empty);
+ press('j');
+ assert.notDeepEqual(area(104,150,8,14),wrong);
+ assert.deepEqual(area(136,150,8,14),empty);
+ press('u');press('k');
+ assert.deepEqual(area(128,180,72,14),message);
+ press('u');
+ assert.notDeepEqual(area(136,150,8,14),empty);
+ assert.deepEqual(area(136,150,8,14),area(200,150,8,14));
+ assert.notDeepEqual(area(128,180,72,14),message);
+ assert.equal(wasm._dac_reset(lesson),0);
+ assert.deepEqual(settle(8),initial);
+ wasm._dac_destroy(lesson);
+}
