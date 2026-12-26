@@ -488,6 +488,7 @@ build/ural1-test: tests/integration/ural1_test.c $(URAL1)
 .PHONY: test-ural1
 test-ural1: build/ural1-run build/ural1-test
 	./build/ural1-test
+	python3 tests/integration/ural1_run.py
 
 .PHONY: wasm-ural1
 wasm-ural1: build/ural1.wasm

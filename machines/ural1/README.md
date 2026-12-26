@@ -27,6 +27,33 @@ Print and line advance are logical events. The trace ends on a machine
 stop or on reaching the budget. The runner excludes drum rotational delays
 and device mechanics.
 
+## Long runs
+
+```sh
+build/ural1-run build/ural1.mem --max-tacts 60000000 --summary \
+  --checkpoints build/checkpoints.jsonl --checkpoint-at 0001
+```
+
+With `--summary`, stdout carries a single JSON object. The runner streams
+the `printer` array as it runs, using twelve octal digits per word and
+an empty string per feed. The final state contains octal strings for
+`pc` and `counter` (F, four digits each), `command` (six), `S` (thirteen)
+and `R` (twelve), booleans `phi` and `omega`, and decimal counts for
+`tacts`, `instructions` and `magnetic_reads`. Each completed instruction
+counts once, including a group or initial input. Only completed playback
+groups count as reads. Check `reason` for the machine stop or `budget`
+for an exhausted limit. Both return exit status zero.
+
+With either stdout format, `--checkpoints PATH` writes one JSON line per
+machine stop (including resumed halts), completed group or selected fetch.
+Repeat `--checkpoint-at OCTAL` to select next PCs after instruction
+completion. The initial fetch alone produces no row. Each row has the same
+state fields, with `reason` set to `none` while running, and a cumulative
+`printed` count including feeds in place of the array. The `event` field
+is `stop`, then in order of precedence a group (`punch`, `play`, `record`)
+or `pc`. The executed address `origin` and active group `zone` are four
+octal digits. Outside a transfer `zone` is null.
+
 ## Replay with devices
 
 ```sh

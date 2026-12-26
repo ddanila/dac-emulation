@@ -1,0 +1,52 @@
+"""Check compact workload records against a short native replay."""
+import json
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+
+with TemporaryDirectory(dir="build") as tmp:
+    image = Path(tmp) / "groups.mem"
+    log = Path(tmp) / "checkpoints"
+    tape = Path(tmp) / "zones.umt"
+    image.write_text("""entry 0000
+0000 310020
+0001 030001
+0002 000020
+0003 310021
+0004 030002
+0005 000021
+0006 370020
+0007 320000
+0010 340000
+0011 310020
+0012 020002
+0013 000020
+0014 370020
+0020 123456
+0021 234567
+""")
+    args = ["build/ural1-run", image, "--max-tacts", "50", "--resume-at", "0006",
+            "--magnetic-write", "--dump-magnetic", tape]
+    trace = list(map(json.loads, subprocess.check_output(args).splitlines()))
+    result = json.loads(subprocess.check_output(
+        [*args, "--summary", "--checkpoints", log, "--checkpoint-at", "0010"]))
+    rows = list(map(json.loads, log.read_text().splitlines()))
+    assert [r["event"] for r in rows] == ["record", "record", "stop", "pc", "play", "stop"]
+    assert [r["zone"] for r in rows if r["zone"]] == ["0001", "0002", "0002"]
+    assert rows[3]["printed"] == 1 and rows[3]["pc"] == "0010"
+    assert result["printer"] == ["123456000000", ""]
+    assert result["magnetic_reads"] == 1 and result["S"] == "0234567000000"
+    assert result["tacts"] == len(trace)
+    assert result["instructions"] == sum(t["done"] for t in trace)
+    assert result["reason"] == "halt"
+    for row in [*rows, result]:
+        t = trace[row["tacts"] - 1]
+        for field, key, width in [("S", "s", 13), ("R", "r", 12), ("counter", "f", 4),
+                                  ("pc", "pc", 4), ("command", "command", 6)]:
+            assert row[field] == format(t[key], f"0{width}o")
+        assert row["phi"] is bool(t["phi"]) and row["omega"] is bool(t["omega"])
+
+    partial = json.loads(subprocess.check_output(
+        ["build/ural1-run", image, "--summary", "--max-tacts", "1"]))
+    assert partial["reason"] == "budget" and partial["instructions"] == 0
