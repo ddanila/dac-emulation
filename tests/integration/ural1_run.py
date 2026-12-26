@@ -50,3 +50,33 @@ with TemporaryDirectory(dir="build") as tmp:
     partial = json.loads(subprocess.check_output(
         ["build/ural1-run", image, "--summary", "--max-tacts", "1"]))
     assert partial["reason"] == "budget" and partial["instructions"] == 0
+
+    # Compare a product and a four-tact division with the ordinary trace.
+    detail = Path(tmp) / "arithmetic"
+    image.write_text("""entry 0000
+0000 020010
+0001 060011
+0002 070011
+0003 370000
+0010 200000
+0011 200000
+""")
+    args = ["build/ural1-run", image, "--max-tacts", "10"]
+    trace = list(map(json.loads, subprocess.check_output(args).splitlines()))
+    result = json.loads(subprocess.check_output(
+        [*args, "--summary", "--checkpoints", log, "--arithmetic", detail]))
+    assert result == json.loads(subprocess.check_output([*args, "--summary"]))
+    events = list(map(json.loads, detail.read_text().splitlines()))
+    assert [r["phase"] for r in events] == [1, 1, 2, 3, 4]
+    assert [r["instruction"] for r in events] == [2, 3, 3, 3, 3]
+    assert [r["pc"] for r in events] == [1, 2, 2, 2, 2]
+    for i, row in enumerate(events, 1):
+        assert row["tact"] == i + 1 and row["command"] == trace[i-1]["command"]
+        for key in ("s", "r", "extra"):
+            assert row["before_" + key] == trace[i-1][key]
+            assert row[key] == trace[i][key]
+    assert events[0]["partials"] == [1 << 39] * 35
+    for row in events[1:]:
+        assert len(row["digits"]) == len(row["remainders"]) == (
+            18 if row["phase"] in (2, 3) else 0)
+    assert subprocess.run([*args, "--arithmetic", image], capture_output=True).returncode == 2

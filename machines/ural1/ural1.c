@@ -1,4 +1,5 @@
 #include "ural1.h"
+#include <stddef.h>
 
 #define BIT(n) (UINT64_C(1) << (n))
 #define SIGN BIT(35)
@@ -43,25 +44,64 @@ static bool excess(uint64_t s)
     return ((s >> 36) ^ (s >> 35)) & 1;
 }
 
-/* T42–43: truncate each shifted multiplicand to the available positions.
-   Round the final accumulator once, including any previous addend. */
-static void multiply(struct ural1 *m, uint64_t x, bool accumulate)
+/* Technical description II, pp. 41–42, 127–129. Each shift loses
+   the lowest bit of the register including its six additional places. */
+static uint64_t product_step(uint64_t sum, uint64_t *reg, bool negative, bool take)
+{
+    uint64_t part = *reg;
+    part >>= 1;
+    *reg = part;
+    return take ? add(sum, negative ? ACC ^ part : part) : sum;
+}
+
+static uint64_t round_product(uint64_t sum)
+{
+    bool minus = sum >> 42;
+    uint64_t magnitude = minus ? ACC ^ sum : sum;
+    magnitude = (magnitude + 040) & ~UINT64_C(077);
+    return minus ? ACC ^ magnitude : magnitude;
+}
+
+static void multiply(struct ural1 *m, uint64_t x, bool accumulate,
+                     struct ural1_arithmetic *trace)
 {
     uint64_t y = accumulate ? m->r : direct(m->s);
     uint64_t sum = accumulate ? (m->s << 6) | m->extra : 0;
     uint64_t part = (y & MAG) << 6;
     bool negative = (x ^ y) & SIGN;
-    for (uint64_t bit = SIGN >> 1; bit; bit >>= 1) {
-        part >>= 1;
-        if (x & bit)
-            sum = add(sum, negative ? ACC ^ part : part);
+    for (unsigned i = 0; i < 35; ++i) {
+        sum = product_step(sum, &part, negative, x & BIT(34 - i));
+        if (trace)
+            trace->product.partials[i] = sum;
     }
-    if (!accumulate && !(x & MAG) && negative)
-        sum = ACC; /* Diagnostic parity convention for a zero multiplier. */
-    bool minus = sum >> 42;
-    uint64_t magnitude = minus ? ACC ^ sum : sum;
-    magnitude = (magnitude + 040) & ~UINT64_C(077);
-    latch(m, minus ? ACC ^ magnitude : magnitude);
+#ifdef DAC_URAL1_EXACT_PRODUCT
+    /* Comparison build only. Keep all 70 fractional places through
+       accumulation, then take the six guards from the final magnitude.
+       Preserve the normal signed-zero conventions on exact cancellation. */
+    __int128 total = (__int128)(y & MAG) * (x & MAG);
+    if (negative)
+        total = -total;
+    if (accumulate) {
+        uint64_t raw = (m->s << 6) | m->extra;
+        __int128 addend = (__int128)(m->s >> 36 ? ACC ^ raw : raw) << 29;
+        total += m->s >> 36 ? -addend : addend;
+    }
+    if (total)
+        sum = total < 0 ? ACC ^ (uint64_t)(-total >> 29) : (uint64_t)(total >> 29);
+    else if ((x & MAG) && (y & MAG))
+        sum = ACC;
+#endif
+    /* Yushchenko 1963 p. 210 (Y213), T139 p. 127. No magnitude pulse
+       selects a transfer for a zero multiplier. Keep parity only for the
+       unspecified case where both operands are zero. */
+    if (!accumulate && !(x & MAG) && !(y & MAG) && negative)
+        sum = ACC;
+    if (trace) {
+        trace->product.factor = y;
+        trace->product.unrounded = sum;
+        trace->correction = (int)((sum >> 5) & 1) - (int)(sum >> 42);
+    }
+    latch(m, round_product(sum));
     m->r = 0;
     m->phi = accumulate && excess(m->s);
 }
@@ -69,7 +109,7 @@ static void multiply(struct ural1 *m, uint64_t x, bool accumulate)
 /* T142: subtract the divisor magnitude from a positive dividend,
    add it to a negative dividend. The divisor sign selects quotient
    digits, never for the direction of the remainder update. */
-static bool divide(struct ural1 *m, uint64_t x)
+static bool divide(struct ural1 *m, uint64_t x, struct ural1_arithmetic *trace)
 {
     if (!m->phase) {
         bool negative = m->s >> 36;
@@ -94,11 +134,18 @@ static bool divide(struct ural1 *m, uint64_t x)
             m->quotient = (m->quotient << 1) | (sign == divisor_sign);
             uint64_t sum = twice + (sign ? d : MAIN ^ d);
             m->s = (sum & MAIN) + (sum >> 37);
+            if (trace) {
+                trace->division.remainders[i] = m->s;
+                trace->division.digits[i] = m->quotient;
+            }
         }
         if (m->phase == 2) {
             /* T85, T149: one last digit without a shift. */
-            if ((m->s >> 36) == divisor_sign)
+            if ((m->s >> 36) == divisor_sign) {
                 m->quotient = (m->quotient + 1) & WORD;
+                if (trace)
+                    trace->correction = 1;
+            }
             if (m->equal_magnitudes && !divisor_sign)
                 m->phi = !m->phi;
         }
@@ -414,7 +461,14 @@ static bool group_tact(struct ural1 *m, struct ural1_event *e)
 
 struct ural1_event ural1_tact(struct ural1 *m)
 {
+    return ural1_tact_trace(m, NULL);
+}
+
+struct ural1_event ural1_tact_trace(struct ural1 *m, struct ural1_arithmetic *trace)
+{
     struct ural1_event event = {0};
+    if (trace)
+        trace->op = 0;
     if (m->stop)
         return event;
     unsigned op = (m->command >> 12) & 037;
@@ -441,6 +495,12 @@ struct ural1_event ural1_tact(struct ural1 *m)
         m->phi = false;
     }
 
+    if (trace && op >= 005 && op <= 007) {
+        trace->op = op;
+        trace->phase = m->phase + 1;
+        trace->operand = x;
+        trace->correction = 0;
+    }
     switch (op) {
     case 000: case 027: case 033: case 035: case 036:
         break;
@@ -463,10 +523,10 @@ struct ural1_event ural1_tact(struct ural1 *m)
             m->stop = URAL1_HALT;
         break;
     case 005: case 006:
-        multiply(m, x, op == 005);
+        multiply(m, x, op == 005, trace);
         break;
     case 007:
-        if (!divide(m, x))
+        if (!divide(m, x, trace))
             return event;
         break;
     case 010:

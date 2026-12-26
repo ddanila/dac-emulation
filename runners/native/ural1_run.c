@@ -53,6 +53,45 @@ struct counts {
     uint64_t tacts, instructions, magnetic_reads, printed;
 };
 
+static void vector(FILE *out, const uint64_t *v, unsigned count)
+{
+    fputc('[', out);
+    for (unsigned i = 0; i < count; ++i)
+        fprintf(out, "%s%" PRIu64, i ? "," : "", v[i]);
+    fputc(']', out);
+}
+
+static struct ural1_event traced_tact(FILE *out, struct ural1 *m, const struct counts *n)
+{
+    struct ural1_arithmetic t;
+    uint64_t s = m->s, r = m->r;
+    unsigned extra = m->extra;
+    struct ural1_event event = ural1_tact_trace(m, &t);
+    if (!t.op)
+        return event;
+    fprintf(out, "{\"tact\":%" PRIu64 ",\"instruction\":%" PRIu64
+            ",\"pc\":%u,\"command\":%u,\"op\":%u,\"phase\":%u,\"operand\":%" PRIu64
+            ",\"before_s\":%" PRIu64 ",\"before_r\":%" PRIu64 ",\"before_extra\":%u"
+            ",\"s\":%" PRIu64 ",\"r\":%" PRIu64 ",\"extra\":%u,\"omega\":%d,\"phi\":%d"
+            ",\"correction\":%d",
+            n->tacts+1, n->instructions+1, m->origin, m->original, t.op, t.phase, t.operand,
+            s, r, extra, m->s, m->r, m->extra, m->omega, m->phi, t.correction);
+    if (t.op == 007) {
+        unsigned count = t.phase == 2 || t.phase == 3 ? 18 : 0;
+        fprintf(out, ",\"quotient\":%" PRIu64 ",\"equal\":%d,\"remainders\":",
+                m->quotient, m->equal_magnitudes);
+        vector(out, t.division.remainders, count);
+        fputs(",\"digits\":", out);
+        vector(out, t.division.digits, count);
+    } else {
+        fprintf(out, ",\"factor\":%" PRIu64 ",\"unrounded\":%" PRIu64 ",\"partials\":",
+                t.product.factor, t.product.unrounded);
+        vector(out, t.product.partials, 35);
+    }
+    fputs("}\n", out);
+    return event;
+}
+
 static void state(FILE *out, const struct ural1 *m, const struct counts *n, bool final)
 {
     fprintf(out, "\"reason\":\"%s\",\"pc\":\"%04o\",\"command\":\"%06" PRIo32 "\""
@@ -150,7 +189,7 @@ int main(int argc, char **argv)
     };
     uint64_t budget = 0;
     const char *path = NULL, *mount = NULL, *drum = NULL, *output = NULL;
-    const char *checks = NULL;
+    const char *checks = NULL, *arithmetic = NULL;
     bool summary = false, selected[2048] = {false}, has_selection = false;
     unsigned stops[2048], count = 0, resume = 0;
     for (int i = 1; i < argc; ++i) {
@@ -198,6 +237,8 @@ int main(int argc, char **argv)
             summary = true;
         } else if (!strcmp(arg, "--checkpoints") && !checks && i+1 < argc) {
             checks = argv[++i];
+        } else if (!strcmp(arg, "--arithmetic") && !arithmetic && i+1 < argc) {
+            arithmetic = argv[++i];
         } else if (!path && arg[0] != '-') {
             path = arg;
         } else {
@@ -206,6 +247,8 @@ int main(int argc, char **argv)
     }
     if (!path || !budget || (machine.magnetic.writable && !output) ||
         (has_selection && !checks) || aliases(checks,path) || aliases(checks,mount) ||
+        aliases(arithmetic,path) || aliases(arithmetic,mount) || aliases(arithmetic,checks) ||
+        aliases(arithmetic,drum) || aliases(arithmetic,output) ||
         aliases(checks,drum) || aliases(checks,output) ||
         aliases(drum,path) || aliases(drum,mount) || aliases(output,path) ||
         aliases(output,mount) || aliases(output,drum))
@@ -239,13 +282,21 @@ int main(int argc, char **argv)
         perror(checks);
         return 1;
     }
+    FILE *detail = arithmetic ? fopen(arithmetic, "w") : NULL;
+    if (arithmetic && !detail) {
+        if (log)
+            fclose(log);
+        perror(arithmetic);
+        return 1;
+    }
     struct counts n = {0};
     /* Stream even a large printer roll without storing it in memory. */
     if (summary)
         fputs("{\"printer\":[", stdout);
     while (n.tacts < budget && !machine.stop) {
         enum ural1_device device = machine.device;
-        struct ural1_event event = ural1_tact(&machine);
+        struct ural1_event event = detail ? traced_tact(detail, &machine, &n)
+                                          : ural1_tact(&machine);
         ++n.tacts;
         n.instructions += event.done;
         n.magnetic_reads += event.done && device == URAL1_PLAY;
@@ -273,6 +324,15 @@ int main(int argc, char **argv)
         fputs("],", stdout);
         state(stdout, &machine, &n, true);
     }
+    if (detail) {
+        bool ok = !ferror(detail);
+        if (fclose(detail) || !ok) {
+            perror(arithmetic);
+            if (log)
+                fclose(log);
+            return 1;
+        }
+    }
     if (log) {
         bool ok = !ferror(log);
         if (fclose(log) || !ok) {
@@ -292,7 +352,7 @@ int main(int argc, char **argv)
 usage:
     fputs("usage: ural1-run image.mem|image.upt --max-tacts N [--stop-phi|--block-phi] "
           "[--keys MASK] [--magnetic PATH] [--magnetic-write --dump-magnetic PATH] "
-          "[--resume-at OCTAL]... [--dump-drum PATH] [--summary] "
+          "[--resume-at OCTAL]... [--dump-drum PATH] [--summary] [--arithmetic PATH] "
           "[--checkpoints PATH [--checkpoint-at OCTAL]...]\n", stderr);
     return 2;
 }

@@ -36,6 +36,19 @@ struct ural1_event {
     uint64_t accumulator;          /* program print II, direct */
 };
 
+/* Optional observations of a single arithmetic tact. op=0 for other tacts.
+   Partial sums are 43-bit S including the six extra places. Quotient samples
+   precede rounding and are valid only in phases 2 and 3. */
+struct ural1_arithmetic {
+    unsigned op, phase;
+    uint64_t operand;
+    int correction;
+    union {
+        struct { uint64_t factor, partials[35], unrounded; } product;
+        struct { uint64_t remainders[18], digits[18]; } division;
+    };
+};
+
 struct ural1 {
     uint32_t drum[2048], command;
     unsigned pc, f, keys, decoder;
@@ -66,6 +79,7 @@ struct ural1 {
 /* Zero-initialize, load 18-bit halves into drum, set switches and fetch. */
 void ural1_fetch(struct ural1 *m, unsigned entry);
 struct ural1_event ural1_tact(struct ural1 *m);
+struct ural1_event ural1_tact_trace(struct ural1 *m, struct ural1_arithmetic *trace);
 
 /* Supply unused zone storage. Mount only after a successful parse. */
 bool ural1_parse_tape(struct ural1_media *media, const char *text, bool magnetic);

@@ -481,6 +481,10 @@ build/ural1-run: runners/native/ural1_run.c $(URAL1)
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) -Imachines/ural1 $(CFLAGS) $(WARN) $(filter %.c,$^) -o $@
 
+build/ural1-exact: runners/native/ural1_run.c $(URAL1)
+	@mkdir -p build
+	$(CC) $(CPPFLAGS) -Imachines/ural1 $(CFLAGS) $(WARN) -DDAC_URAL1_EXACT_PRODUCT $(filter %.c,$^) -o $@
+
 build/ural1-test: tests/integration/ural1_test.c $(URAL1)
 	@mkdir -p build
 	$(CC) $(CPPFLAGS) -Imachines/ural1 $(CFLAGS) $(WARN) $(filter %.c,$^) -o $@

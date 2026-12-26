@@ -34,9 +34,33 @@ static void arithmetic(void)
         [010] = 0527000, 032, 0250000, 02}};
     ural1_fetch(&m, 0);
     ural1_tact(&m);
-    ural1_tact(&m);
+    struct ural1_arithmetic t;
+    ural1_tact_trace(&m, &t);
+    assert(t.op == 005 && t.phase == 1 && t.correction == -1);
+    assert(t.product.unrounded == UINT64_C(0170671777775620));
+    assert(t.product.partials[34] == t.product.unrounded);
     assert(m.s == UINT64_C(01706717777755) && m.extra == 077);
     assert(!m.r && m.omega && !m.phi);
+
+    /* Yushchenko p. 210. 06 distinguishes the position of the zero.
+       Two zeros use the diagnostic parity convention. */
+    for (unsigned signs = 0; signs < 4; ++signs) {
+        for (unsigned pos = 0; pos < 3; ++pos) {
+            m.drum[0] = 0024010;
+            m.drum[1] = 0064012;
+            m.drum[010] = (signs & 1) << 17;
+            m.drum[011] = pos == 0 ? 3 : 0;
+            m.drum[012] = (signs & 2) << 16;
+            m.drum[013] = pos == 1 ? 3 : 0;
+            ural1_fetch(&m, 0);
+            ural1_tact(&m);
+            ural1_tact(&m);
+            bool minus = pos != 0 && (signs == 1 || signs == 2);
+            assert(m.s == (minus ? NEG_ZERO : 0));
+            assert(m.extra == (minus ? 077 : 0) && m.omega == minus);
+            assert(!m.r && !m.phi);
+        }
+    }
 }
 
 static void division(void)

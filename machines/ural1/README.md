@@ -27,6 +27,35 @@ Print and line advance are logical events. The trace ends on a machine
 stop or on reaching the budget. The runner excludes drum rotational delays
 and device mechanics.
 
+## Arithmetic diagnostics
+
+Use `--arithmetic PATH` with either trace or summary mode. A separate JSON
+line records each tact of 05, 06 or 07. All values are decimal integers.
+`tact`, `instruction` and `phase` count from one. `pc`, `command`, `op`
+and `operand` describe the executing instruction. `before_s`, `before_r`
+and `before_extra` precede it within the tact. `s`, `r`, `extra`, `omega`
+and `phi` give the state after the tact.
+
+- For 05 and 06, `factor` is the direct multiplicand. `partials` gives
+  35 raw 43-bit sums after the magnitude bits, most significant first.
+  `unrounded` is the input to final rounding. `correction` is the signed
+  change in units of the last main accumulator place.
+- For 07, `equal` records the equality latch. `quotient` is the stored
+  quotient register. `remainders` and `digits` give 18 successive raw
+  main sums and quotient registers before rounding in each of phases
+  two and three. Both arrays are empty in phases one and four.
+  `correction` records the phase-three increment.
+
+Call `ural1_tact_trace` with a caller-owned `struct ural1_arithmetic` for
+the intermediate values. The structure has no valid payload when `op`
+is zero. These observations omit physical pulse delays.
+
+For offline comparisons only, `make build/ural1-exact` requires a compiler
+supporting 128-bit integers. It rounds the full product with the addend.
+The optional `partials` still show the six-place calculation, while
+`unrounded` gives the six guard positions from the exact sum. This
+alternative is absent from the normal runner and WebAssembly module.
+
 ## Long runs
 
 ```sh
@@ -104,7 +133,12 @@ the more detailed transfers below.
   magnitude with the result sign. T70 p. 67 and T128 p. 118 inhibit
   φ for 26.
 - T42–43 pp. 41–42 and T45 p. 43 give shifted partial products, six
-  extra positions and final rounding. T47–51 pp. 45–48, T147 p. 134
+  extra positions and final rounding. T139–141 pp. 127–129 specify
+  shift before conditional transfer and the correction at И4 or И5.
+  In 06, Yushchenko (1963), p. 210 (Y213), gives +0 for a nonzero
+  multiplicand and either zero multiplier. With zero first and a
+  nonzero multiplier the sign follows parity. Both cases clear R.
+- T47–51 pp. 45–48, T147 p. 134
   and T149 p. 136 give non-restoring division, two sets of 18 shifts
   and the last quotient digit. T142 p. 130 selects direct or inverted
   divisor magnitude by the dividend sign. T102 p. 96 routes carry
@@ -138,8 +172,8 @@ the more detailed transfers below.
   modification before indexing and represents the inactive initial
   counter separately from an active zero register.
 
-Open readings are for diagnostic replay only. For 06 with a zero
-operand the model uses sign parity (K23 note 2). For division by zero
+Open readings are for diagnostic replay only. For 06 with two zero
+operands the model uses sign parity. For division by zero
 it emits a signed zero and φ. Odd full addresses use K23 note 4,
 reading one half and writing the low half. These conventions do not
 settle the alternatives in the
