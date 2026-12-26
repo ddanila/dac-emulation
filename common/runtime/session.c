@@ -36,12 +36,15 @@ struct dac_session {
   size_t disk_b_size;
   uint8_t *disk_b;
   uint8_t *disk;
+  struct teacher *host;
   juku *j;
   vjuga *v;
   robotron *r;
   pc1715 *plain;
   uint32_t pixels[640 * 384];
 };
+#include <limits.h>
+#include "juku_host.inc"
 #ifndef DAC_BUILD_ID
 #define DAC_BUILD_ID "unversioned"
 #endif
@@ -271,6 +274,7 @@ void dac_destroy(dac_session *s) {
   if (!s)
     return;
   free(s->j);
+  free(s->host);
   free(s->v);
   free(s->r);
   free(s->plain);
@@ -288,6 +292,8 @@ int dac_load(dac_session *s, unsigned slot, const void *p, size_t n) {
       return -EINVAL;
     memcpy(s->firmware, p, n);
     s->firmware_size = n;
+  } else if (s->j && (slot==1 || slot==2)) {
+    return teacher_load(&s->host,slot,p,n);
   } else if (slot == 1 && s->kind == 2 && n == 256) {
     memcpy(s->prom, p, n);
     s->prom_size = n;
@@ -369,6 +375,7 @@ int dac_power(dac_session *s, int on) {
   if (!s->firmware_size || (s->kind == 2 && !s->prom_size))
     return -ENOENT;
   if (s->j) {
+    if (s->host && !s->host->mounted) return -ENOENT;
     juku *next = juku_create();
     if (!next)
       return -ENOMEM;
@@ -376,6 +383,13 @@ int dac_power(dac_session *s, int on) {
     free(s->j);
     s->j = next;
     juku_load_rom(s->j, s->firmware, s->firmware_size);
+    if (s->host) {
+      memset(&s->host->wire,0,sizeof(teacher_state));
+      teacher_attach(s);
+      s->j->usart.enabled=1;
+      s->j->usart.transfer_cycles=64;
+      s->j->usart_pit_clock=1;
+    }
     s->j->frame_cyc = s->j->next_frame = 0; /* D55 drives IR5. */
     juku_key(s->j, 0, 0);
     if (s->disk) {
@@ -1249,7 +1263,8 @@ int dac_state_load(dac_session *s, const void *p, size_t n) {
 static unsigned other_state_size(dac_session *s) {
   return s && s->on
              ? (unsigned)(sizeof(state_header) +
-                          (s->j ? sizeof(juku) : sizeof(vjuga)) + s->disk_size)
+                          (s->j ? sizeof(juku) : sizeof(vjuga)) + s->disk_size +
+                          (s->host ? sizeof(teacher_state) : 0))
              : 0;
 }
 static int other_state_save(dac_session *s, void *p, size_t n) {
@@ -1284,6 +1299,7 @@ static int other_state_save(dac_session *s, void *p, size_t n) {
   free(copy);
   if (s->disk_size)
     memcpy(payload + size, s->disk, s->disk_size);
+  if (s->host) memcpy(payload+size+s->disk_size,&s->host->wire,sizeof(teacher_state));
   state_header h = {0x44414353,
                     (s->j ? 25 + DAC_JUKU_EXPERIMENTAL_FDC_SYNC : 10 + s->kind),
                     (uint32_t)n,
@@ -1297,7 +1313,7 @@ static int other_state_save(dac_session *s, void *p, size_t n) {
 }
 static int other_state_load(dac_session *s, const void *p, size_t n) {
   size_t size = s->j ? sizeof(juku) : sizeof(vjuga);
-  if (!p || n != sizeof(state_header) + size + s->disk_size)
+  if (!p || n != sizeof(state_header) + size + s->disk_size + (s->host ? sizeof(teacher_state) : 0))
     return -EINVAL;
   state_header h;
   memcpy(&h, p, sizeof(h));
@@ -1407,8 +1423,16 @@ static int other_state_load(dac_session *s, const void *p, size_t n) {
       j->disk=*rebuilt;free(rebuilt);
       j->disk.media.storage=dac_memory_storage(s->disk,s->disk_size,s->writable);
     }
+    if (s->host) {
+      teacher_state w;
+      memcpy(&w,payload+size+s->disk_size,sizeof(w));
+      if (w.used>=sizeof(w.input) || w.end>sizeof(w.output) || w.pos>w.end ||
+          w.frame>162 || !j->usart.byte_cycles) { free(j); return -EINVAL; }
+      s->host->wire=w;
+    }
     free(s->j);
     s->j = j;
+    if (s->host) teacher_attach(s);
   }
   if (s->disk_size)
     memcpy(s->disk, payload + size, s->disk_size);

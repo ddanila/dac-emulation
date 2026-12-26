@@ -499,3 +499,4 @@ wasm-ural1: build/ural1.wasm
 build/ural1.wasm: runners/browser/ural.c machines/ural1/ural1.c machines/ural1/ural1.h
 	mkdir -p build
 	$(EMCC) -std=c11 -Oz -Wall -Wextra -Werror -Imachines/ural1 $(filter %.c,$^) --no-entry -sINITIAL_MEMORY=33554432 -o $@
+build/libdac-runtime.so build/runtime-test build/browser-reference build/dac-replay: .EXTRA_PREREQS += common/runtime/juku_host.inc

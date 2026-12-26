@@ -608,7 +608,27 @@ static void juku_scanout_snapshots(void) {
   assert(dac_video(b)&&dac_width(b)==320&&dac_height(b)==241);
   free(saved);free(left);free(right);dac_destroy(a);dac_destroy(b);
 }
+static void juku_host_lifecycle(void) {
+  dac_session *s=dac_create(0);
+  static uint8_t rom[16384]={0x76}, system[10240], volume[409600];
+  assert(s && !dac_load(s,0,rom,sizeof rom));
+  assert(dac_load(s,2,volume,sizeof volume)<0);
+  assert(!dac_load(s,1,system,sizeof system));
+  assert(dac_power(s,1)<0);
+  assert(dac_load(s,2,volume,sizeof volume-1)<0);
+  assert(!dac_load(s,2,volume,sizeof volume));
+  assert(!dac_power(s,1) && dac_run(s,10000)>=10000);
+  unsigned size=dac_state_size(s);
+  void *state=malloc(size);
+  assert(state && !dac_state_save(s,state,size));
+  assert(!dac_reset(s) && !dac_state_load(s,state,size));
+  assert(dac_run(s,10000)>=10000);
+  free(state);
+  dac_destroy(s);
+}
+
 int main(int argc,char **argv) {
+  juku_host_lifecycle();
   if(argc==3&&!strcmp(argv[1],"--s600")){uint8_t rom[2048];FILE *f=fopen(argv[2],"rb");assert(f&&fread(rom,1,sizeof(rom),f)==sizeof(rom)&&fgetc(f)==EOF);fclose(f);s600_workload(rom);return 0;}
   if(argc!=1){fprintf(stderr,"usage: runtime-test [--s600 path/to/S600.bin]\n");return 2;}
 

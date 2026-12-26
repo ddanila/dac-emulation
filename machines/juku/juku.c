@@ -258,11 +258,11 @@ void juku_usart_update_pit_timing(juku *ctx) {
   }
   if (ctx->usart_pit_cpu_hz)
     ctx->usart.byte_cycles =
-        (ctx->usart_pit_cpu_hz * wire_bits_x2 * factor * ctx->usart_pit_divisor * 13UL) /
+        ((uint64_t)ctx->usart_pit_cpu_hz * wire_bits_x2 * factor * ctx->usart_pit_divisor * 13UL) /
         (2UL * 16000000UL);
   else
     ctx->usart.byte_cycles =
-        (2000000UL * wire_bits_x2 * factor * ctx->usart_pit_divisor * 13UL) /
+        (2000000ULL * wire_bits_x2 * factor * ctx->usart_pit_divisor * 13UL) /
         (2UL * 16000000UL);
   if (!ctx->usart.byte_cycles) ctx->usart.byte_cycles = 1;
   ctx->usart_pit_clock_valid = 1;

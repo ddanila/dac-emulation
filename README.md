@@ -224,3 +224,22 @@ the museum's CTC wrapper remains unchanged. Tests qualify 1.5-stop-bit frame
 counts across all four divisors, including the explicitly retained x1 rounding
 limitation. See [debugger and serial notes](docs/debugger-printer.md). Guest
 snapshot layout remains 12.
+
+### Juku school network
+
+A session can supply the teacher station in-process. Call `dac_load` with
+the 16 KiB ROM in slot 0, the boot bundle in slot 1 and a 409600-byte
+logical A: volume in slot 2. The volume is read-only. A separately mounted
+floppy still uses the normal FDC. With no host slots the USART stays disabled.
+
+* Stock EKTA #0037 uses `TN0201` for Janet station 01 with station 02 serving
+  the 10240-byte CP/Mish juku-net-system.bin and NetDisk v1. Use `TDD` to
+  boot a mounted double-sided system disk instead.
+* The C12 network ROM requests its matching JF16 stream on reset and reads
+  NetDisk v3 records over D11. The guest controls the D57 baud clock.
+
+The [host protocol reference](https://github.com/ddanila/8080-cosim/tree/c5f8f766183b29f5dbaecdebeee638d71b624d95/host)
+also covers physical serial devices. DAC models a single local host with
+a guest keyboard and display. Network writes, a second remote volume,
+remote console, and host time services are unavailable. Snapshots include
+the in-flight serial exchange and require matching media.
