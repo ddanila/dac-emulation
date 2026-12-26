@@ -488,3 +488,9 @@ build/ural1-test: tests/integration/ural1_test.c $(URAL1)
 .PHONY: test-ural1
 test-ural1: build/ural1-run build/ural1-test
 	./build/ural1-test
+
+.PHONY: wasm-ural1
+wasm-ural1: build/ural1.wasm
+build/ural1.wasm: runners/browser/ural.c machines/ural1/ural1.c machines/ural1/ural1.h
+	mkdir -p build
+	$(EMCC) -std=c11 -Oz -Wall -Wextra -Werror -Imachines/ural1 $(filter %.c,$^) --no-entry -sINITIAL_MEMORY=33554432 -o $@

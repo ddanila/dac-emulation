@@ -168,3 +168,20 @@ settle the alternatives in the
   output. `ural1_print` emits one S event. The peripheral receives data
   and format flags including punch selection. Electrical supplies,
   printer mechanics and physical perforation are outside this model.
+
+## Browser ABI 1
+
+With Emscripten on PATH, run `make wasm-ural1 build/ural1-run` and
+`node tests/integration/ural1_wasm.mjs path/to/visitor.upt`. The latter
+compares native and browser states at every tact, including pause/resume,
+and checks the terminal drum. Generate the example in the Ural checkout
+with `python3 quorum/media.py`.
+
+Instantiate one standalone module per machine, call `_initialize` and
+`ural_boot`. The [binding](../../runners/browser/ural.c) defines the switch
+and action numbers and the ordered Float64 snapshot (all integers fit
+exactly). Action zero observes without advancing. Copy the snapshot
+before the next action. Drum and exported zones are Uint32 arrays.
+Stage up to 4,000,000 bytes at `ural_buffer` and mount only while stopped.
+A failed mount preserves the previous medium. The worker supplies
+scheduling, file I/O and formatting. No JavaScript CPU state is required.
