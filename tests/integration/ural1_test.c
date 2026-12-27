@@ -3,6 +3,7 @@
 
 #define SIGN (UINT64_C(1) << 35)
 #define NEG_ZERO ((UINT64_C(1) << 37) - 1)
+#define WORD_ONES ((UINT64_C(1) << 36) - 1)
 
 static void arithmetic(void)
 {
@@ -43,7 +44,7 @@ static void arithmetic(void)
     assert(!m.r && m.omega && !m.phi);
 
     /* Yushchenko p. 210. 06 distinguishes the position of the zero.
-       Two zeros use the diagnostic parity convention. */
+       A zero multiplier always gives +0. */
     for (unsigned signs = 0; signs < 4; ++signs) {
         for (unsigned pos = 0; pos < 3; ++pos) {
             m.drum[0] = 0024010;
@@ -55,7 +56,7 @@ static void arithmetic(void)
             ural1_fetch(&m, 0);
             ural1_tact(&m);
             ural1_tact(&m);
-            bool minus = pos != 0 && (signs == 1 || signs == 2);
+            bool minus = pos == 1 && (signs == 1 || signs == 2);
             assert(m.s == (minus ? NEG_ZERO : 0));
             assert(m.extra == (minus ? 077 : 0) && m.omega == minus);
             assert(!m.r && !m.phi);
@@ -120,7 +121,7 @@ static void division(void)
                 for (unsigned i = 0; i < 5; ++i)
                     ural1_tact(&m);
                 uint64_t q = (n * SIGN + d/2) / d;
-                bool negative = signs == 1 || signs == 2;
+                bool negative = n && (signs == 1 || signs == 2);
                 assert(m.s == (negative ? NEG_ZERO ^ q : q));
                 assert(m.phi == (n >= d) && m.omega == negative);
             }
@@ -677,7 +678,9 @@ static void recording_time(void)
     m.drum[0] = 0765432, m.drum[1] = 0123456;
     run(&m);
     times(&m, 62030000, 72221000, 80*MS);
-    assert(ural1_print(&m).value == UINT64_C(0523456701234) && m.extra == 077);
+    /* S has direct code: the sign is in the overflow digit only. */
+    assert(m.s == UINT64_C(0523456701234) && !m.extra && !m.sign);
+    assert(ural1_print(&m).value == m.s);
     assert(m.r == UINT64_C(0765432123456) && tapes[1].count == 2 && tapes[1].cells == 2);
 
     /* Fastest tape, last word at n=511. Its first pulse is in zone 1 and ends
@@ -756,8 +759,218 @@ static void settings(void)
     assert(!ural1_set_timing(&m, 13000000, 0, 1) && !ural1_set_tape_motion(&m, true, 0, 0));
 }
 
+#define WORD(m, a) ((uint64_t)(m).drum[a] << 18 | (m).drum[(a)+1])
+#define DIGITS (SIGN - 1)
+
+static void put(struct ural1 *m, unsigned a, uint64_t word)
+{
+    m->drum[a] = word >> 18;
+    m->drum[a+1] = word & 0777777;
+}
+
+/* Load S with 02 and R with 17, then run one command with operand x. */
+static struct ural1 command(unsigned op, uint64_t s, uint64_t r, uint64_t x)
+{
+    struct ural1 m = {.drum = {0024100, 0174102, op << 12 | 04104}, .response = URAL1_BLOCK};
+    if (op != 005)
+        m.drum[1] = 0; /* 17 would change the sign trigger */
+    put(&m, 0100, s);
+    put(&m, 0102, r);
+    put(&m, 0104, x);
+    ural1_fetch(&m, 0);
+    for (unsigned i = 0; i < 3; ++i)
+        while (!ural1_tact(&m).done)
+            ;
+    assert(m.pc == 3);
+    return m;
+}
+
+static void zeros(void)
+{
+    for (unsigned signs = 0; signs < 4; ++signs) {
+        uint64_t a = signs & 1 ? SIGN : 0, b = signs & 2 ? SIGN : 0;
+        bool minus = signs == 1 || signs == 2;
+        /* Only a zero multiplicand, a nonzero multiplier and a negative
+           product add -0. */
+        for (unsigned zero = 1; zero < 4; ++zero) {
+            uint64_t y = a | (zero & 1 ? 0 : 5), x = b | (zero & 2 ? 0 : 5);
+            bool add = zero == 1 && minus;
+            struct ural1 m = command(006, y, 0, x);
+            assert(m.s == (add ? NEG_ZERO : 0) && m.extra == (add ? 077 : 0));
+            assert(m.omega == add && m.sign == add && !m.r && !m.phi);
+            m = command(005, 0, y, x);
+            assert(m.s == (add ? NEG_ZERO : 0) && m.omega == add && m.sign == add);
+            m = command(005, SIGN, y, x);
+            assert(m.s == NEG_ZERO && m.extra == 077 && m.omega && m.sign && !m.r);
+            m = command(005, 3, y, x);
+            assert(m.s == 3 && !m.extra && !m.sign);
+            m = command(005, SIGN | 3, y, x);
+            assert(m.s == (NEG_ZERO ^ 3) && m.sign && !m.phi);
+        }
+
+        struct ural1 m = command(007, a, 0, b | 5);
+        assert(!m.s && !m.extra && !m.omega && !m.phi && !m.sign && !m.r);
+        m = command(007, a, 0, b);
+        assert(m.s == (minus ? 0 : SIGN | DIGITS) && m.phi && !m.r);
+        assert(m.omega == !minus && m.sign == !minus);
+
+        static const uint64_t dividends[] = {6, 7, 1, SIGN / 2, DIGITS};
+        for (unsigned i = 0; i < 5; ++i) {
+            uint64_t n = dividends[i], even = n + (n & 1);
+            m = command(007, a | n, 0, b);
+            bool negative = minus && even != SIGN;
+            assert(m.s == (negative ? 2*SIGN + even - 1 : 2*SIGN - even));
+            assert(m.phi && m.omega == negative && m.sign == negative);
+        }
+    }
+}
+
+/* Commands that read S while the sign trigger and S disagree. */
+static void triggers(void)
+{
+    struct ural1 zero = command(007, 0, 0, 0), m;
+    put(&zero, 0106, UINT64_C(0400000000005));
+    static const struct { unsigned op; uint64_t s; } cases[] = {
+        {016, SIGN | DIGITS}, {032, SIGN | DIGITS},
+        {004, NEG_ZERO ^ 5},           /* 0 less 5 */
+        {012, NEG_ZERO}, {013, NEG_ZERO ^ 5}, {014, 5},
+        {015, 1u << 18}                /* the overflow gives a count of +1 */
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        m = zero;
+        m.drum[3] = cases[i].op << 12 | 04106;
+        ural1_fetch(&m, 3);
+        struct ural1_event e;
+        do {
+            e = ural1_tact(&m);
+            if (e.output)
+                assert(e.value == SIGN);
+        } while (!e.done);
+        assert(m.s == cases[i].s);
+        if (cases[i].op == 016)
+            assert(WORD(m, 0106) == SIGN && m.omega == false && m.sign);
+        if (cases[i].op == 015)
+            assert(WORD(m, 0106) == (SIGN | SIGN/2) && !m.sign && !m.omega);
+    }
+
+    /* 05 reads R as zero with the sign left by 07: -0 times 5. */
+    m = zero;
+    m.s = m.extra = 0;
+    m.drum[3] = 0054104;
+    put(&m, 0104, 5);
+    ural1_fetch(&m, 3);
+    ural1_tact(&m);
+    assert(m.s == NEG_ZERO && !m.r);
+
+    /* The guards are ones after 0 / 0, so rounding in 05 carries into the
+       sign. Omega and the trigger read it after the carry. */
+    m = zero;
+    m.drum[3] = 0054104;
+    put(&m, 0104, 0);
+    ural1_fetch(&m, 3);
+    ural1_tact(&m);
+    assert(m.s == 2*SIGN && !m.extra && m.omega && m.sign);
+
+    /* 17 with the other sign inverts the digits that 16 stores. */
+    m = (struct ural1){.drum = {0024100, 0174102, 0164104}};
+    put(&m, 0100, 5);
+    put(&m, 0102, SIGN | 9);
+    ural1_fetch(&m, 0);
+    for (unsigned i = 0; i < 3; ++i)
+        ural1_tact(&m);
+    assert(m.s == 5 && m.sign && m.r == (SIGN | 9) && WORD(m, 0104) == DIGITS - 5);
+
+    /* After the same 17, 15 looks for a zero digit. Two rotations bring one
+       up, together with both leading ones to the sign places. */
+    static const struct { uint64_t s, r, stored, count; bool omega, minus; } shifts[] = {
+        {SIGN/2 | SIGN/4, SIGN/4 - 1, WORD_ONES, 2, false, true},
+        /* No digit reaches R, so the count is -0 although S turns 35 places. */
+        {DIGITS, 0, UINT64_C(0700000000000), 0, true, true},
+        {WORD_ONES, 0, UINT64_C(0300000000000), 0, true, false}
+    };
+    for (unsigned i = 0; i < 3; ++i) {
+        m.drum[2] = 0154104;
+        put(&m, 0100, shifts[i].s);
+        put(&m, 0102, (shifts[i].minus ? SIGN : 0) | 9);
+        ural1_fetch(&m, 0);
+        for (unsigned k = 0; k < 3; ++k)
+            ural1_tact(&m);
+        assert(m.r == ((shifts[i].minus ? SIGN : 0) | shifts[i].r));
+        ural1_tact(&m);
+        assert(WORD(m, 0104) == shifts[i].stored && m.omega == shifts[i].omega);
+        assert(m.r == (SIGN | shifts[i].count << 18) && m.sign);
+    }
+
+    /* 3/4 + 3/4 prints with the overflow digit as its sign. */
+    m = command(001, SIGN/4*3, 0, SIGN/4*3);
+    assert(m.phi && !m.omega && ural1_print(&m).value == (SIGN | SIGN/2));
+}
+
+static void odd_addresses(void)
+{
+    struct ural1 m = {.drum = {0024101, 0164103, 0124101,
+        [0100] = 0111111, 0654321, 0222222, 0333333}};
+    ural1_fetch(&m, 0);
+    ural1_tact(&m);
+    assert(m.r == UINT64_C(0654321000000));
+    ural1_enter_number(&m, UINT64_C(0123456765432));
+    struct ural1_event e = ural1_tact(&m);
+    assert(e.first == 0103 && e.writes == 1);
+    assert(m.drum[0102] == 0222222 && m.drum[0103] == 0765432);
+    while (m.pc != 3)
+        ural1_tact(&m);
+    assert(m.r == (0765432 & 0654321));
+
+    /* One word between odd full addresses. The times are those of n=0. */
+    group(&m, 2, true, 1, URAL1_CELL_NS, 0);
+    m.drum[0] = 7;
+    run(&m);
+    times(&m, 62030000, 72221000, 80*MS);
+    assert(m.drum[0] == 7 && m.drum[1] == 0701234 && !m.drum[2]);
+    assert(m.s == A && m.r == UINT64_C(0777777777700) && !m.sign);
+
+    /* The digits 0123456000 less the implicit zero bit. */
+    group(&m, 1, true, 1, URAL1_CELL_NS, 0);
+    m.drum[0] = 7;
+    run(&m);
+    times(&m, 62*MS, 72221000, 80*MS);
+    assert(m.drum[0] == 7 && m.drum[1] == 0530000 && m.s == 0x91a2b000);
+
+    /* The two words after the last are at 3777 and 0001. */
+    group(&m, 3, true, 03775, URAL1_CELL_NS, 0);
+    m.drum[03774] = m.drum[03776] = m.drum[0] = 0777777;
+    m.drum[03775] = 0123456, m.drum[03777] = 0765432, m.drum[1] = 0654321;
+    run(&m);
+    times(&m, 62030000, 72221000, 80*MS);
+    assert(tapes[1].count == 2 && tapes[1].halves[0] == 0123456 && !tapes[1].halves[1]);
+    assert(m.s == UINT64_C(0765432000000) && m.r == UINT64_C(0654321000000));
+
+    /* Ends of different parity. */
+    for (unsigned device = 1; device <= 3; ++device) {
+        for (unsigned first = 0; first < 2; ++first) {
+            group(&m, device, true, first, URAL1_CELL_NS, 0);
+            m.drum[0102] ^= 1;
+            ural1_tact(&m);
+            e = ural1_tact(&m);
+            assert(m.stop == URAL1_UNSUPPORTED && !e.writes && !m.drum[0] && !m.drum[1]);
+            assert(tapes[1].count == 4 && tapes[1].halves[0] == 0123456);
+        }
+    }
+
+    /* A negative last word stands in S as overflow and is stored whole. */
+    group(&m, 2, true, 0, URAL1_CELL_MIN_NS, 0);
+    m.drum[0103] = 0164110;
+    run(&m);
+    assert(m.s == WORD_ONES && !m.extra && !m.omega && !m.sign);
+    ural1_tact(&m);
+    assert(WORD(m, 0110) == WORD_ONES);
+}
+
 int main(void)
 {
+    zeros();
+    triggers();
+    odd_addresses();
     transfer_time();
     tape_motion();
     recording_time();

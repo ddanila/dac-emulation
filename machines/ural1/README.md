@@ -96,7 +96,9 @@ of Yushchenko (1963), Sm9 is p. 9 of Smolnikov.
   came before the end (B264–269, B285–291, B379, B518 fig. 10.6). After a
   recording they normally hold the two extra words (B371). If the end comes
   later than one more cell, S takes R once more (B352, B489 p. 125). A slow
-  drum access can then leave part of a word in each. ω does not change.
+  drum access can then leave part of a word in each. S holds direct code with the sign in the
+  overflow digit (T174 p. 157). The guard digits and the sign trigger are
+  zero (T105 p. 99). ω does not change.
 - Commands 32 and 34 start a line of 600 ms, or 400 ms with the punch
   (B328–329, Y198, Sm9). A new line waits whole tacts for the previous one.
   Set the line time yourself, `perforate` does not change it. Listing
@@ -225,8 +227,10 @@ the more detailed transfers below.
   extra positions and final rounding. T139–141 pp. 127–129 specify
   shift before conditional transfer and the correction at И4 or И5.
   In 06, Yushchenko (1963), p. 210 (Y213), gives +0 for a nonzero
-  multiplicand and either zero multiplier. With zero first and a
-  nonzero multiplier the sign follows parity. Both cases clear R.
+  multiplicand and either zero multiplier. A zero multiplier adds nothing,
+  so it leaves +0 in 06 and S itself in 05. A zero multiplicand with a
+  nonzero multiplier and a negative product adds −0. That turns +0 into −0
+  and changes no other sum. The final rounding still applies. R is cleared.
 - T47–51 pp. 45–48, T147 p. 134
   and T149 p. 136 give non-restoring division, two sets of 18 shifts
   and the last quotient digit. T142 p. 130 selects direct or inverted
@@ -235,8 +239,14 @@ the more detailed transfers below.
   and three. The six extra positions then hold the top of the quotient
   (T100 p. 94). T85 p. 81 adds a rounding unit if the last remainder
   sign matches the divisor sign. T151 p. 138 decrements negative results
-  in tact four without cyclic carry. The model preserves the sign of a
-  zero quotient by parity (K23 note 2).
+  in tact four without cyclic carry. A zero dividend and a nonzero divisor
+  give +0 for all signs.
+- No circuit tests the divisor for zero (T142–151 pp. 130–138). The ordinary
+  steps run and φ is 1. 0 ÷ 0 gives +0 for unequal signs. For equal signs it
+  leaves sign 0, overflow 1 and all digits one, with ω = 1 (Y214 p. 211). A
+  store then writes −0. For n ÷ 0 let n′ be the dividend magnitude rounded
+  up to an even integer. Equal signs give overflow and the digits 2³⁵ − n′,
+  unequal signs a negative number with the digits n′ − 1.
 - On equality the first difference is −0. T145 p. 132 and T149 p. 136
   qualify the initial sign comparison by toggling φ in tact three for
   positive divisors and setting φ unconditionally in tact four.
@@ -246,10 +256,19 @@ the more detailed transfers below.
   position are diagnostic. R clears per K25–26 pp. 250–251.
 - T151 p. 138, T154 p. 140, T158 p. 143 and T162–163 pp. 146–147
   describe the result transfers to R for sign, shift and logic.
-  T72 p. 69 distinguishes mismatch from all-zero detection. K23 note 5
+- R has no sign of its own. The trigger `sign` (А1) serves R and S
+  (T105–106 pp. 99–100). It differs from the sign digit of S after 17 with
+  the other sign, 0 ÷ 0 with equal signs and some transfers. 05 and 11 take
+  the sign of R from it. `r` shows zero after 05, 06 and 07 even if the
+  trigger is 1. Store, print, 04, 06 and 12–15 invert the digits of S by the
+  trigger. A store or print, also in the listing of S, takes its sign from
+  the overflow digit (T99 p. 93). 10 and 11 use the sign digit of S.
+- T72 p. 69 distinguishes mismatch from all-zero detection. K23 note 5
   and T162 align odd short logic operands low.
 - T63–65 pp. 60–62 and T168 p. 152 describe normalization. Left
-  shift counts include negative zero. T68 p. 65 and T171 p. 155 give
+  shift counts include negative zero. 15 turns the 37 digits of S left until
+  the top digit differs from the trigger. It does so even if R got only
+  zeros, but then ω is 1 and the count is −0 (T120–121 pp. 111–112). T68 p. 65 and T171 p. 155 give
   storage via the overflow bit. For 20, T69–70 pp. 66–67 and K29
   p. 254 specify the sign test and identify its gate. This conflicts
   with the final sentence of T129 p. 119, which says ω is always clear.
@@ -265,12 +284,16 @@ the more detailed transfers below.
   That 24 still jumps. A later 24 falls through until the next 25
   (B433 p. 187, B326 p. 188).
 
-Open readings are for diagnostic replay only. For 06 with two zero
-operands the model uses sign parity. For division by zero
-it emits a signed zero and φ. Odd full addresses use K23 note 4,
-reading one half and writing the low half. These conventions do not
-settle the alternatives in the
+An odd full address uses only its odd half (B244 p. 42, Y216–217
+pp. 213–214, K23 notes 4 and 5). A read puts it in the high half with zeros
+below, 12–14 in the low half. A store writes the low half of S there
+(B565 p. 25). The even half keeps its value.
+
+Open readings are listed in the
 [discrepancy register](https://github.com/ddanila/ural-1/blob/main/reference/discrepancies.csv).
+One is 05 with a zero factor right after 0 ÷ 0 with equal signs. The guard
+digits are ones, so rounding carries into the sign. The drawings do not say
+whether ω and the trigger see that carry. The model reads the sign after it.
 
 ## Input and operator controls
 
@@ -292,8 +315,10 @@ settle the alternatives in the
 - M142–143 pp. 141–142 describe a repeated endpoint selection on
   full transfers, producing a false 01 and potentially φ. The core
   implements the documented correction and issues no spurious addition.
-  Odd full endpoints remain unresolved. The diagnostic stop bounds the
-  run. The recording limit follows the M142 example with a maximum
+  Two odd full ends move (a₂ − a₁) / 2 + 1 words (Y224 p. 221). From tape
+  the low half goes to the odd half. To tape the odd half goes to the high
+  half with zeros below. Ends of different parity never meet (M141 p. 140),
+  so they stop with `unsupported` before any write. The recording limit follows the M142 example with a maximum
   3772 short halves or 3772 address span in full mode (octal). The units
   remain uncertain.
 - Logical scheduling uses a selection tact for 31, one search tact and

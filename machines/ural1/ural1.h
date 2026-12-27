@@ -79,7 +79,8 @@ struct ural1 {
     unsigned pc, f, keys, decoder;
     enum ural1_response response;
     enum ural1_stop stop;
-    uint64_t s, r;  /* raw 37-bit modified ones' complement and 36-bit direct */
+    uint64_t s, r;  /* raw 37-bit modified ones' complement and 36-bit direct,
+                       see also sign */
     unsigned extra;
     bool omega, phi, phi_lamp;
 
@@ -93,7 +94,7 @@ struct ural1 {
     unsigned zone, progress, length; /* progress and length in drum halves */
 
     /* Sequencing state, retained across calls. */
-    bool indexing, quotient_negative, equal_magnitudes;
+    bool indexing, equal_magnitudes;
     unsigned phase;
     enum ural1_idle idle; /* the next tact is idle */
     uint64_t exponent, quotient;
@@ -113,6 +114,10 @@ struct ural1 {
        value. Use ural1_set_tape_motion. */
     bool motion_set; /* false until the defaults or a setting are in place */
     uint32_t lag[2], coast[2];
+
+    /* Sign trigger A1 of R, shared with S. Operations that read R take its
+       sign from here, not from r. It can differ from the sign digit of S. */
+    bool sign;
 };
 
 /* Zero-initialize, load 18-bit halves into drum, set switches and fetch. */

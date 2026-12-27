@@ -23,7 +23,31 @@ static void latch(struct ural1 *m, uint64_t a)
 {
     m->s = a >> 6;
     m->extra = a & 077;
-    m->omega = m->s >> 36;
+    m->omega = m->sign = m->s >> 36;
+}
+
+/* Digits of S in direct code. The sign trigger, not the sign digit of S,
+   inverts them (figs. 8.17, 8.19). */
+static uint64_t digits_of(const struct ural1 *m)
+{
+    return (m->sign ? ~m->s : m->s) & MAG;
+}
+
+/* S to R in 04, 06, 12, 13 and 14 (fig. 8.17). */
+static uint64_t operand_s(const struct ural1 *m)
+{
+    return digits_of(m) | (m->sign ? SIGN : 0);
+}
+
+/* S to the drum or printer. The sign is the overflow digit (T99 p. 93). */
+static uint64_t output_s(const struct ural1 *m)
+{
+    return digits_of(m) | (m->s & SIGN);
+}
+
+static uint64_t operand_r(const struct ural1 *m)
+{
+    return (m->r & MAG) | (m->sign ? SIGN : 0);
 }
 
 static void transfer(struct ural1 *m, uint64_t word)
@@ -65,7 +89,7 @@ static uint64_t round_product(uint64_t sum)
 static void multiply(struct ural1 *m, uint64_t x, bool accumulate,
                      struct ural1_arithmetic *trace)
 {
-    uint64_t y = accumulate ? m->r : direct(m->s);
+    uint64_t y = accumulate ? operand_r(m) : operand_s(m);
     uint64_t sum = accumulate ? (m->s << 6) | m->extra : 0;
     uint64_t part = (y & MAG) << 6;
     bool negative = (x ^ y) & SIGN;
@@ -91,11 +115,6 @@ static void multiply(struct ural1 *m, uint64_t x, bool accumulate,
     else if ((x & MAG) && (y & MAG))
         sum = ACC;
 #endif
-    /* Yushchenko 1963 p. 210 (Y213), T139 p. 127. No magnitude pulse
-       selects a transfer for a zero multiplier. Keep parity only for the
-       unspecified case where both operands are zero. */
-    if (!accumulate && !(x & MAG) && !(y & MAG) && negative)
-        sum = ACC;
     if (trace) {
         trace->product.factor = y;
         trace->product.unrounded = sum;
@@ -117,9 +136,9 @@ static bool divide(struct ural1 *m, uint64_t x, struct ural1_arithmetic *trace)
         uint64_t divisor = (x & MAG) << 6;
         m->r = x;
         m->quotient = 0;
-        m->quotient_negative = negative != (bool)(x & SIGN);
         latch(m, add(a, negative ? divisor : ACC ^ divisor));
         m->omega = false;
+        m->sign = x & SIGN;
         m->phi = negative == (bool)(m->s >> 36);
         m->equal_magnitudes = m->s == MAIN;
     } else if (m->phase < 3) {
@@ -152,16 +171,13 @@ static bool divide(struct ural1 *m, uint64_t x, struct ural1_arithmetic *trace)
         m->extra = (m->quotient >> 30) & 077;
     } else {
         /* T149, T151: copy bit 36 into 37, toggle 37 on overflow and
-           decrement a negative quotient without end-around carry. */
+           decrement a negative quotient without end-around carry. Omega and
+           A1 take the sign before that, which matters for 0 / 0. */
         uint64_t q = m->quotient;
         bool negative = (bool)(q & SIGN) != m->phi;
-        if (!(m->r & MAG) || !q) {
-            /* Diagnostic zero divisor, or signed zero (K23 note 2). */
-            latch(m, m->quotient_negative ? ACC : 0);
-        } else {
-            latch(m, negative ? ((q | BIT(36)) << 6) - 1 : q << 6);
-        }
-        m->phi |= m->equal_magnitudes || !(m->r & MAG);
+        latch(m, negative ? ((q | BIT(36)) << 6) - 1 : q << 6);
+        m->omega = m->sign = negative;
+        m->phi |= m->equal_magnitudes;
         m->r = 0;
         return true;
     }
@@ -173,10 +189,10 @@ static void store(struct ural1 *m, struct ural1_event *e, unsigned addr, bool fu
 {
     if (m->drum_block)
         return;
-    uint64_t value = (direct(m->s) & MAG) | (m->s & SIGN);
+    uint64_t value = output_s(m);
     e->first = addr;
     e->writes = full ? 2 : 1;
-    /* Odd full encodings are diagnostic only. Use K23 note 4. */
+    /* An odd full address writes the low half (B565 p. 25). */
     if ((addr & 1) && (m->command & 04000))
         m->drum[addr] = value & 0777777;
     else
@@ -185,26 +201,30 @@ static void store(struct ural1 *m, struct ural1_event *e, unsigned addr, bool fu
         m->drum[addr+1] = value & 0777777;
 }
 
+/* T166-167, fig. 8.27. First tact of 15. */
 static void normalize(struct ural1 *m)
 {
-    uint64_t a = m->s >> 36 ? MAIN ^ m->s : m->s;
-    m->r = direct(m->s);
-    m->omega = a == 0;
-    if (a & SIGN) {
-        a >>= 1;
+    uint64_t digits = digits_of(m);
+    m->omega = false;
+    if (excess(m->s)) {
+        digits = digits >> 1 | BIT(34);
+        uint64_t a = m->sign ? ACC ^ digits << 6 : digits << 6;
+        m->s = a >> 6;
+        m->extra = a & 077;
         m->exponent = BIT(18);
     } else {
+        /* A digit that differs from A1 comes up within 35 places, or never. */
         m->exponent = SIGN;
-        while (a && !(a & BIT(34))) {
-            a <<= 1;
+        for (unsigned i = 0; i < 35 && (m->s >> 34 & 1) == m->sign; ++i) {
+            m->s = (m->s << 1 & MAIN) | m->s >> 36;
             m->exponent += BIT(18);
         }
+        if (!digits) {
+            m->omega = true;
+            m->exponent = SIGN;
+        }
     }
-    m->s = m->s >> 36 ? MAIN ^ a : a;
-    if (m->exponent == BIT(18)) {
-        m->r = direct(m->s);
-        m->extra = m->s >> 36 ? 077 : 0;
-    }
+    m->r = digits | (m->sign ? SIGN : 0);
     m->phase = 1;
 }
 
@@ -364,7 +384,7 @@ static void complete(struct ural1 *m, struct ural1_event *e, unsigned pc, uint32
         e->address = m->origin;
         e->instruction = m->original;
         e->result = m->print_mode == 2;
-        e->accumulator = direct(m->s);
+        e->accumulator = output_s(m);
         e->perforate = m->perforate;
     }
     m->phase = 0;
@@ -593,18 +613,19 @@ static uint64_t tape_word(const struct ural1_zone *z, bool punch, bool full, uns
     return full && half + 1 < z->count ? word | z->halves[half+1] : word;
 }
 
-/* The same for a drum word. A full address is even here. */
+/* The same for a drum word. An odd full address gives a half (B244). */
 static uint64_t drum_word(const struct ural1 *m, bool full, unsigned address)
 {
     uint64_t word = (uint64_t)m->drum[address & 03777] << 18;
-    return full ? word | m->drum[(address + 1) & 03777] : word;
+    return full && !(address & 1) ? word | m->drum[(address + 1) & 03777] : word;
 }
 
 /* B371. Each drum zone gives R nine bits of a recorded word, zone 0 the
-   highest. A half word lies in two zones and takes the upper places. */
+   highest. A half word lies in two zones and takes the upper places. So
+   does the odd half read for an odd full address. */
 static uint64_t recorded_group(uint64_t word, bool full, unsigned address, unsigned zone)
 {
-    if (!full) {
+    if (!full || (address & 1)) {
         if (zone / 2 != (address & 1))
             return 0;
         zone %= 2;
@@ -650,10 +671,11 @@ static void final_registers(struct ural1 *m, uint64_t first, bool late)
             ? punched_rows(t->words[1+late], t->full, cell, t->cell, t->end)
             : magnetic_rows(t->words[1+late], cell, t->cell, t->end, t->stop);
     }
-    /* The rules do not mention omega. It stays. */
-    uint64_t a = encoded(t->s);
-    m->s = a >> 6;
-    m->extra = a & 077;
+    /* T174 p. 157. S gets direct code with the sign in the overflow digit.
+       A1 is zero (T105 p. 99). The rules do not mention omega. It stays. */
+    m->s = t->s;
+    m->extra = 0;
+    m->sign = false;
     m->r = t->r;
 }
 
@@ -728,7 +750,8 @@ static bool group_tact(struct ural1 *m, struct ural1_event *e)
         }
         unsigned end = m->command & 03777;
         m->length = ((end - m->start) & 03777) + width;
-        if ((width == 2 && ((m->start | end) & 1)) ||
+        /* Ends of different parity never meet (M141 p. 140). */
+        if ((width == 2 && ((m->start ^ end) & 1)) ||
             (record && m->length > (width == 2 ? 03774u : 03772u))) {
             m->stop = URAL1_UNSUPPORTED;
             return false;
@@ -761,21 +784,26 @@ static bool group_tact(struct ural1 *m, struct ural1_event *e)
     }
 
     unsigned a = (m->start + m->progress) & 03777;
+    bool odd = width == 2 && (a & 1);  /* uses only the odd halves */
     if (record) {
-        for (unsigned i = 0; i < width; ++i)
-            m->recording[m->progress+i] = m->drum[a+i];
+        m->recording[m->progress] = m->drum[a];
+        if (width == 2)
+            m->recording[m->progress+1] = odd ? 0 : m->drum[a+1];
     } else if (!m->drum_block) {
         e->first = a;
-        e->writes = width;
+        e->writes = odd ? 1 : width;
         if (punch) {
             uint64_t row = z->rows[m->progress / width];
             if (width == 1) {
                 m->drum[a] = octal_tracks(row);
             } else {
                 uint64_t packed = decimal_tracks(row);
-                m->drum[a] = packed >> 18;
-                m->drum[a+1] = packed & 0777777;
+                if (!odd)
+                    m->drum[a] = packed >> 18;
+                m->drum[a+!odd] = packed & 0777777;
             }
+        } else if (odd) {
+            m->drum[a] = z->halves[m->progress+1];
         } else {
             for (unsigned i = 0; i < width; ++i)
                 m->drum[a+i] = z->halves[m->progress+i];
@@ -873,7 +901,7 @@ struct ural1_event ural1_tact_trace(struct ural1 *m, struct ural1_arithmetic *tr
     case 001: case 003: case 004: case 026: {
         uint64_t a = (m->s << 6) | m->extra;
         if (op == 004) {
-            a = (direct(m->s) & MAG) << 6;
+            a = digits_of(m) << 6;
             x |= SIGN;
         } else if (op == 003) {
             x ^= SIGN;
@@ -900,12 +928,13 @@ struct ural1_event ural1_tact_trace(struct ural1 *m, struct ural1_arithmetic *tr
         break;
     case 011: {
         unsigned shift = (direct(m->s) >> 18) & 077;
-        transfer(m, m->s >> 36 ? m->r >> shift : (m->r << shift) & WORD);
+        uint64_t r = operand_r(m);
+        transfer(m, m->s >> 36 ? r >> shift : (r << shift) & WORD);
         m->omega = !(m->r & MAG);
         break;
     }
     case 012: case 013: case 014: {
-        uint64_t y = direct(m->s);
+        uint64_t y = operand_s(m);
         if (addr & 1)
             x >>= 18;
         transfer(m, op == 012 ? y & x : op == 013 ? y | x : y ^ x);
@@ -931,6 +960,7 @@ struct ural1_event ural1_tact_trace(struct ural1 *m, struct ural1_arithmetic *tr
         break;
     case 017:
         m->r = x;
+        m->sign = x & SIGN;
         m->omega = !(x & MAG);
         break;
     case 020:
@@ -1074,7 +1104,7 @@ uint64_t ural1_control(const struct ural1 *m)
 struct ural1_event ural1_print(struct ural1 *m)
 {
     return (struct ural1_event){
-        .output = URAL1_PRINT, .value = direct(m->s),
+        .output = URAL1_PRINT, .value = output_s(m),
         .decimal = m->panel_decimal && m->printer_decimal,
         .perforate = m->perforate
     };

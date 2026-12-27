@@ -84,7 +84,7 @@ def transfer(kind, tape, zone, full, first, count, T, lag, coast, start, drum):
 
     def drum_word(i):
         a = (first + i*width) % 2048
-        return drum[a] << 18 | (drum[(a+1) % 2048] if full else 0)
+        return drum[a] << 18 | (drum[a+1] if full and a % 2 == 0 else 0)
 
     def tape_word(i):
         halves = tape.zones[zone]
@@ -100,7 +100,7 @@ def transfer(kind, tape, zone, full, first, count, T, lag, coast, start, drum):
         for k in range(1, count + 3):
             address = first + (k-1)*width
             for z, tail in access(SL[k], address):
-                if full:
+                if full and address % 2 == 0:
                     place = z
                 elif z//2 == address % 2:
                     place = z % 2
@@ -174,7 +174,7 @@ def case(rng, tmp, seen):
         kind = rng.choice(["punch", "read", "record"])
         full, count = rng.randrange(2), rng.randint(1, 5)
         first = rng.choice([0o1770, 0o2000, 0o3766, 0o1000, rng.randrange(0o200, 0o3770)])
-        first &= ~full
+        first ^= full & first & rng.randrange(2)  # full addresses even or odd
         zone = 4 + i if kind == "punch" else rng.choice([1, 0o20, 0o1003])
         size = count + rng.randrange(4)
         if kind == "read" and count << full > held.get(zone, 20):
@@ -230,7 +230,9 @@ def case(rng, tmp, seen):
         tape = punched if kind == "punch" else magnetic
         width = 1 + full
         if kind == "record":
-            tape.give(zone, [drum[(first+k) % 2048] for k in range(count*width)], count, T)
+            # An odd full address gives its half and an empty low half.
+            tape.give(zone, [0 if full and first % 2 and k % 2 else drum[(first+k) % 2048]
+                             for k in range(count*width)], count, T)
         elif kind == "read":
             tape.give(zone, None, -(-len(tape.zones[zone])//width), T)
         text, now, late = transfer(kind, tape, zone, full, first, count, T,
@@ -243,7 +245,10 @@ def case(rng, tmp, seen):
             data = tape.zones[zone]
         if kind != "record":
             for k in range(count*width):
-                drum[(first+k) % 2048] = data[k]
+                if not full or first % 2 == 0:
+                    drum[(first+k) % 2048] = data[k]
+                elif k % 2:
+                    drum[(first+k-1) % 2048] = data[k]  # the low half only
         if i == 1:
             now += TURN  # the jump
     assert lines == expected, "\n".join(["", *lines, "expected", *expected])
