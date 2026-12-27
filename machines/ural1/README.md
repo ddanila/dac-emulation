@@ -74,15 +74,19 @@ of Yushchenko (1963), Sm9 is p. 9 of Smolnikov.
   The tact count itself never includes waits.
 - A tape cell takes 13 ms (B498, B520). The setting accepts 11,818,181 to
   14,444,444 ns (Y198, B527). A half word takes a whole cell (B242, B373).
-- Each tape is a loop of zones in number order. A zone has 8 blank
-  cells, one number cell, two blanks, its data and 7 blanks (B261, B357,
-  B372). So position 0 lies in a gap (B512 p. 91). Its data cells
+- Each tape is a loop of zones in number order. On punched
+  tape a zone has 8 empty cells, a number of three cells, two empty cells,
+  its data and 7 empty cells (B261 p. 72, B357 p. 248). On magnetic tape it
+  has 15 empty cells, a number of five, 7 empty cells, its data and 15 empty
+  cells (B500 p. 107). The 7 cells cover the way to the start punch and to
+  the second СЛ (fig. 13.9 at B378). So position 0 lies in the middle of a
+  gap (B512 p. 91). Its data cells
   never become fewer. Loaded magnetic lines take one cell each. If a zone is
   read as halves, it then keeps a cell for each half. All intervals after
   the header of a punched zone count as data, a punched gap too.
 - The tape gets its start at the end of the first tact and its stop at the
   first tact boundary after the end signal. One idle tact follows
-  (B370–371). The search takes the first number cell that passes completely.
+  (B370–371). The search takes the first zone number that passes completely.
 - After the start the tape stands for a lag, 50 ms punched and 25 ms
   magnetic, then runs at full speed. After the stop it coasts two cells. The
   machine does not wait for that, but the next search begins further on, with
@@ -128,7 +132,7 @@ and `before_extra` precede it within the tact. `s`, `r`, `extra`, `omega`
 and `phi` give the state after the tact.
 
 - For 05 and 06, `factor` is the direct multiplicand without the extra
-  places of R, which 05 also uses. `partials` gives
+  places and the sign register of R, which 05 also uses. `partials` gives
   35 raw 43-bit sums after the magnitude bits, most significant first.
   `unrounded` is the input to final rounding. `correction` is the signed
   change in units of the last main accumulator place.
@@ -232,6 +236,10 @@ the more detailed transfers below.
   so it leaves +0 in 06 and S itself in 05. A zero multiplicand with a
   nonzero multiplier and a negative product adds −0. That turns +0 into −0
   and changes no other sum. The final rounding still applies. R is cleared.
+  In a positive 05 φ, ω and the sign trigger are read before the rounding
+  carry has passed all digits (T76, T178, T214, T216). So 35 ones that round
+  up give 1.0 in S with φ = 0. After 0 ÷ 0 with equal signs, 05 with a zero
+  factor gives ω = 0 and φ = 1.
 - T47–51 pp. 45–48, T147 p. 134
   and T149 p. 136 give non-restoring division, two sets of 18 shifts
   and the last quotient digit. T142 p. 130 selects direct or inverted
@@ -272,6 +280,12 @@ the more detailed transfers below.
   operation that loads R clears its extra places, so only 05 can use them,
   after 11 to the right. That use follows from figs. 8.16 and 8.56, no
   printed example shows it. The runner and the browser do not show `r_extra`.
+- The sign register of R (`r_sign`, 09-Рг-20, fig. 8.18 T94) stands beside
+  digit 35. 11 with count −0 leaves the sign of R there, and a transfer the
+  sign that arrived in R (T95 p. 90, T157–158). It is cleared together with
+  `r_extra`. 05 shifts it into digit 35 (T139 p. 127), so the multiplicand is
+  then |R| + 1. No text mentions this effect. It follows from figs. 8.16,
+  8.18 and 8.58. The runner and the browser do not show it.
 - 07 tests for equal numbers in 37 places only (fig. 8.19). A first remainder
   between −1 and 0 units of the lowest digit counts as equal and sets φ, as
   for 3.5 ÷ 4 units. No text mentions this. Later tacts drop the extra
@@ -304,9 +318,6 @@ below, 12–14 in the low half. A store writes the low half of S there
 
 Open readings are listed in the
 [discrepancy register](https://github.com/ddanila/ural-1/blob/main/reference/discrepancies.csv).
-One is 05 with a zero factor right after 0 ÷ 0 with equal signs. The guard
-digits are ones, so rounding carries into the sign. The drawings do not say
-whether ω and the trigger see that carry. The model reads the sign after it.
 
 ## Input and operator controls
 

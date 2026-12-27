@@ -120,6 +120,7 @@ struct ural1 {
     bool sign;
 
     unsigned r_extra; /* six places below R, filled by shifts to the right */
+    bool r_sign;      /* sign register beside digit 35 of R, used by 05 */
 };
 
 /* Zero-initialize, load 18-bit halves into drum, set switches and fetch. */

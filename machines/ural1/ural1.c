@@ -50,20 +50,30 @@ static uint64_t operand_r(const struct ural1 *m)
     return (m->r & MAG) | (m->sign ? SIGN : 0);
 }
 
+/* A reset of R also clears the places at both ends of its shift chain. */
+static void clear_r_ends(struct ural1 *m)
+{
+    m->r_extra = 0;
+    m->r_sign = false;
+}
+
 static void transfer(struct ural1 *m, uint64_t word)
 {
     m->r = word;
-    m->r_extra = 0;
+    clear_r_ends(m);
     latch(m, encoded(word));
 }
 
 /* R and its six extra places shift as one chain (T97 p. 91, fig. 8.61 T210).
-   Then all of it goes to S, inverted for a negative word (T100 p. 94). */
+   Then all of it goes to S, inverted for a negative word (T100 p. 94).
+   The sign register moves into digit 35, but keeps the sign if nothing
+   shifts (T157-158, T89). */
 static void shift_right(struct ural1 *m, uint64_t word, unsigned places)
 {
     uint64_t chain = (word << 6 | m->r_extra) >> places;
     m->r = chain >> 6;
     m->r_extra = chain & 077;
+    m->r_sign = !places && (word & SIGN);
     latch(m, encoded(m->r) ^ m->r_extra);
 }
 
@@ -102,8 +112,12 @@ static void multiply(struct ural1 *m, uint64_t x, bool accumulate,
 {
     uint64_t y = accumulate ? operand_r(m) : operand_s(m);
     uint64_t sum = accumulate ? (m->s << 6) | m->extra : 0;
-    /* Only 05 takes the extra places of R. S to R copies none (T98 p. 92). */
-    uint64_t part = (y & MAG) << 6 | (accumulate ? m->r_extra : 0);
+    /* Only 05 takes the extra places of R. S to R copies none (T98 p. 92).
+       The first shift moves the sign register into digit 35 (T139 p. 127). */
+    uint64_t factor = (y & MAG) << 6;
+    if (accumulate)
+        factor |= (m->r_sign ? BIT(41) : 0) | m->r_extra;
+    uint64_t part = factor;
     bool negative = (x ^ y) & SIGN;
     for (unsigned i = 0; i < 35; ++i) {
         sum = product_step(sum, &part, negative, x & BIT(34 - i));
@@ -114,7 +128,6 @@ static void multiply(struct ural1 *m, uint64_t x, bool accumulate,
     /* Comparison build only. Keep all fractional places through
        accumulation, then take the six guards from the final magnitude.
        Preserve the normal signed-zero conventions on exact cancellation. */
-    uint64_t factor = (y & MAG) << 6 | (accumulate ? m->r_extra : 0);
     __int128 total = (__int128)factor * (x & MAG);
     if (negative)
         total = -total;
@@ -133,9 +146,14 @@ static void multiply(struct ural1 *m, uint64_t x, bool accumulate,
         trace->product.unrounded = sum;
         trace->correction = (int)((sum >> 5) & 1) - (int)(sum >> 42);
     }
-    latch(m, round_product(sum));
-    m->r = m->r_extra = 0;
-    m->phi = accumulate && excess(m->s);
+    /* Omega, A1 and phi of a positive sum are read before the carry of the
+       rounding arrives (T76, T214, T216). A negative one is rounded at I4. */
+    uint64_t rounded = round_product(sum), seen = sum >> 42 ? rounded : sum;
+    latch(m, rounded);
+    m->omega = m->sign = seen >> 42;
+    m->phi = accumulate && excess(seen >> 6);
+    m->r = 0;
+    clear_r_ends(m);
 }
 
 /* T142: subtract the divisor magnitude from a positive dividend,
@@ -148,7 +166,7 @@ static bool divide(struct ural1 *m, uint64_t x, struct ural1_arithmetic *trace)
         uint64_t a = (m->s << 6) | m->extra;
         uint64_t divisor = (x & MAG) << 6;
         m->r = x;
-        m->r_extra = 0;
+        clear_r_ends(m);
         m->quotient = 0;
         latch(m, add(a, negative ? divisor : ACC ^ divisor));
         m->omega = false;
@@ -221,7 +239,7 @@ static void normalize(struct ural1 *m)
 {
     uint64_t digits = digits_of(m);
     m->omega = false;
-    m->r_extra = 0;
+    clear_r_ends(m);
     if (excess(m->s)) {
         /* The lost digit stays in the highest extra place (T66 p. 63). */
         m->r_extra = (digits & 1) << 5;
@@ -575,14 +593,25 @@ void ural1_initial_start(struct ural1 *m)
     select_zone(m, 0010002);
 }
 
-/* B261, B357, B372. A zone is 8 blanks, a number cell, two blanks, data and
-   7 blanks. No number may stand just before the heads at rest (B512). */
-#define NUMBER_CELL 8
+/* Cells of a zone besides its data. Half of the gap between zones stands on
+   each side, so no number is just before the heads at rest (B512). The empty
+   cells follow the number. On magnetic tape they hold the start punch, and
+   the second SL comes with the first word (B500, fig. 13.9 at B378). */
+static const struct layout { unsigned before, number, empty, after; }
+    punched_layout = {8, 3, 2, 7},      /* B261, B357 */
+    magnetic_layout = {15, 5, 7, 15};   /* B500 */
+
+static const struct layout *layout(bool punch)
+{
+    return punch ? &punched_layout : &magnetic_layout;
+}
 
 static uint64_t zone_length(const struct ural1 *m, const struct ural1_zone *z, bool punch)
 {
     unsigned held = punch ? z->count : (z->count + 1) / 2;
-    return (uint64_t)(18 + (held > z->cells ? held : z->cells)) * m->cell_time;
+    const struct layout *l = layout(punch);
+    unsigned data = held > z->cells ? held : z->cells;
+    return (uint64_t)(l->before + l->number + l->empty + data + l->after) * m->cell_time;
 }
 
 /* Travel to a zone past all zones with lower numbers. */
@@ -694,9 +723,12 @@ static void final_registers(struct ural1 *m, uint64_t first, bool late)
     /* T174 p. 157. S gets direct code with the sign in the overflow digit.
        A1 is zero (T105 p. 99). The rules do not mention omega. It stays. */
     m->s = t->s;
-    m->extra = m->r_extra = 0;
+    m->extra = 0;
     m->sign = false;
+    /* The sign register takes the sign that arrives in R (T95 p. 90). */
+    clear_r_ends(m);
     m->r = t->r;
+    m->r_sign = t->r & SIGN;
 }
 
 /* B370-380. Replace the tacts counted for a finished group by its real time.
@@ -705,6 +737,7 @@ static void time_transfer(struct ural1 *m, const struct ural1_media *media,
                           const struct ural1_zone *z, unsigned within, uint64_t *position)
 {
     struct ural1_transfer *t = &m->transfer;
+    const struct layout *l = layout(m->device == URAL1_PUNCH);
     bool punch = m->device == URAL1_PUNCH, record = m->device == URAL1_RECORD;
     t->kind = m->device;
     t->full = m->start & 04000;
@@ -718,12 +751,13 @@ static void time_transfer(struct ural1 *m, const struct ural1_media *media,
     if (within < 010000)
         *position += zone_start(m, media, punch, within);
     t->origin = *position % t->loop;
-    t->zone = zone_start(m, media, punch, z->number) + NUMBER_CELL * t->cell;
+    t->zone = zone_start(m, media, punch, z->number) + l->before * t->cell;
     if (t->zone < t->origin)
         t->zone += t->loop;
     /* The tape stands for the lag, then moves at full speed (B272, B274). */
     uint64_t moving = m->tape_started + t->lag;
-    uint64_t first = moving + t->zone - t->origin + (t->count + 3) * t->cell;
+    uint64_t first = moving + t->zone - t->origin +
+                     (l->number + l->empty + t->count) * t->cell;
     t->sl = first + (punch ? 0 : 30000);
     /* A recording reads two more words (B370). */
     uint64_t pulse = drum_access(t->sl + 300000, t->last + (record ? 2 << t->full : 0));
@@ -928,7 +962,7 @@ struct ural1_event ural1_tact_trace(struct ural1 *m, struct ural1_arithmetic *tr
         }
         latch(m, add(a, encoded(x)));
         m->r = (x & MAG) | (m->omega ? SIGN : 0);
-        m->r_extra = 0;
+        clear_r_ends(m);
         m->phi = (op == 001 || op == 003) && excess(m->s);
         break;
     }
@@ -984,7 +1018,7 @@ struct ural1_event ural1_tact_trace(struct ural1 *m, struct ural1_arithmetic *tr
         break;
     case 017:
         m->r = x;
-        m->r_extra = 0;
+        clear_r_ends(m);
         m->sign = x & SIGN;
         m->omega = !(x & MAG);
         break;

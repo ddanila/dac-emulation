@@ -534,9 +534,14 @@ static void presses(void)
 #define MS UINT64_C(1000000)
 
 /* One group at 0100 with the tapes given. The first word is A. The start is
-   counted from the number cell, 8 cells into the zone. No lag or coast. */
+   counted from the zone number, 8 or 15 cells into the zone. The times below
+   assume two empty cells after a number of one cell. The number and the empty
+   cells really take 2 cells more on punched tape and 9 on magnetic tape. A
+   lag fills these up to whole turns, so all drum phases stay. There is no
+   coast. */
 #define A UINT64_C(0123456701234)
 static struct ural1_zone tapes[2];
+static uint64_t later; /* the whole turns */
 
 static void group(struct ural1 *m, unsigned device, bool full, unsigned first,
                   uint32_t cell, uint64_t start)
@@ -552,8 +557,10 @@ static void group(struct ural1 *m, unsigned device, bool full, unsigned first,
     m->drum[0101] = device << 12 | 4;
     m->drum[0102] = full << 11 | first;
     ural1_fetch(m, 0100);
-    assert(ural1_set_timing(m, cell, 8*(uint64_t)cell + start, URAL1_LINE_NS));
-    assert(ural1_set_tape_motion(m, false, 0, 0) && ural1_set_tape_motion(m, true, 0, 0));
+    uint64_t before = device == 1 ? 8 : 15, more = (device == 1 ? 2 : 9) * (uint64_t)cell;
+    later = (more + 10*MS - 1) / (10*MS) * (10*MS);
+    assert(ural1_set_timing(m, cell, before*cell + start, URAL1_LINE_NS));
+    assert(ural1_set_tape_motion(m, device != 1, later - more, 0));
 }
 
 static void run(struct ural1 *m)
@@ -565,8 +572,8 @@ static void run(struct ural1 *m)
 
 static void times(const struct ural1 *m, uint64_t sl, uint64_t end, uint64_t stop)
 {
-    assert(m->transfer.sl == sl && m->transfer.end == end);
-    assert(m->transfer.stop == stop && m->elapsed == stop + 10*MS);
+    assert(m->transfer.sl == later + sl && m->transfer.end == later + end);
+    assert(m->transfer.stop == later + stop && m->elapsed == later + stop + 10*MS);
 }
 
 /* One word is transferred. The tape starts at 10 ms with the number cell at
@@ -582,7 +589,8 @@ static void transfer_time(void)
     group(&m, 1, false, 0, URAL1_CELL_NS, 0);
     run(&m);
     times(&m, 62*MS, 72221000, 80*MS);
-    assert(m.punched_position == (104+70)*MS && m.magnetic_position == 104*MS);
+    /* 100 ms of travel, less 4 ms of lag. */
+    assert(m.punched_position == (104+96)*MS && m.magnetic_position == 104*MS);
     assert(!m.drum[1] && m.drum[0] == 0123456);
     /* Rows 2 and 3 of the next cell enter near 67.4 and 70.7 ms. The signal
        of row 4 begins only at 73.375 ms. */
@@ -610,54 +618,66 @@ static void transfer_time(void)
     /* Magnetic SL is 30 us later. The tenth row enters at 71.930 ms, the next
        one too late. M3 still brings the lone first digit of the last group. */
     group(&m, 2, true, 0, URAL1_CELL_NS, 0);
+    m.drum[0103] = 0054110;
+    m.drum[0110] = 0200000;
     run(&m);
     times(&m, 62030000, 72221000, 80*MS);
     assert(m.drum[0] == 0123456 && m.drum[1] == 0701234);
     assert(m.s == A && m.r == UINT64_C(0777777777700));
+    /* R brought a sign, so 05 takes 1 + 0377777777700 / 2**35, times 1/2. */
+    assert(m.r_sign && !m.sign);
+    ural1_tact(&m);
+    assert(m.phi && !m.r_sign);
+    assert(m.s == A + SIGN/2 + UINT64_C(0377777777700)/2);
 
     /* The number cell has begun to pass, so the tape goes round. A zone is
-       18 cells and two words. It travels 330 ms, which is 70 ms past one loop. */
+       42 cells and two words, 572 ms. The lag is 3 ms and 13 cells lead to the
+       SL, so it is at 10+3+572+169.03 ms less 1 ns. D is at 4.33 ms of a turn
+       and the pulses in zones 2, 3, 0 and 1. The travel is 757 ms. */
     group(&m, 2, true, 0, URAL1_CELL_NS, 1);
     run(&m);
-    times(&m, 322029999, 332221000, 340*MS);
-    assert(m.transfer.origin == 104*MS + 1 && m.transfer.zone == (104+260)*MS && m.transfer.loop == 260*MS);
-    assert(m.magnetic_position == 174000001 && m.punched_position == 104*MS + 1);
+    later = 0;
+    times(&m, 754029999, 764122000, 770*MS);
+    assert(m.transfer.origin == 195*MS + 1 && m.transfer.zone == (195+572)*MS);
+    assert(m.transfer.loop == 572*MS && m.magnetic_position == 380*MS + 1);
 }
 
 /* The defaults of a machine that is never set, from position 0. */
 static void tape_motion(void)
 {
-    /* SL is at 10+50+104+52 ms for 50 ms of lag and 8 cells to the number.
-       D=216.3 ms, so the four pulses are in zones 3, 0, 1 and 2. */
+    /* SL is at 10+50+104+78 ms for 50 ms of lag, 8 cells to the number and 6
+       to the end of the word. D=242.3 ms, so the pulses are in zones 1, 2, 3
+       and 0. */
     struct ural1 m, fresh = {0};
     group(&m, 1, false, 0, URAL1_CELL_NS, 0);
     m.punched_position = m.magnetic_position = 0;
     m.motion_set = false;
+    later = 0;
     fresh = m;
     run(&m);
-    times(&m, 216*MS, 226023000, 230*MS);
+    times(&m, 242*MS, 252221000, 260*MS);
     assert(m.s == 0123456000000 && m.r == UINT64_C(0666666000000));
-    /* 170 ms of travel and two cells of coast. The number is 168 ms away
-       round the loop of 260 ms. The lag comes again: 240+10+50+168+52 ms. */
-    assert(m.punched_position == 196*MS && !m.magnetic_position);
+    /* 200 ms of travel and two cells of coast. The number is 164 ms away
+       round the loop of 286 ms. The lag comes again: 270+10+50+164+78 ms. */
+    assert(m.punched_position == 226*MS && !m.magnetic_position);
     m.s = m.r = 0;
     ural1_fetch(&m, 0100);
     for (unsigned i = 0; i < 3; ++i)
         ural1_tact(&m);
-    times(&m, 520*MS, 530320000, 540*MS);
+    times(&m, 572*MS, 582221000, 590*MS);
 
-    /* 25 ms of lag on magnetic tape: 10+25+104+52.03 ms. */
+    /* 25 ms of lag, 15 cells and 13 cells on magnetic tape: 10+25+195+169.03. */
     m = fresh;
     m.drum[0101] = 2 << 12 | 4;
     run(&m);
-    times(&m, 191030000, 200320000, 210*MS);
-    assert(m.magnetic_position == (175+26)*MS && !m.punched_position);
+    times(&m, 399030000, 410320000, 420*MS);
+    assert(m.magnetic_position == (385+26)*MS && !m.punched_position);
 
     /* Zero is a setting, also for one tape alone. */
     m = fresh;
     assert(ural1_set_tape_motion(&m, false, 0, 0));
     run(&m);
-    assert(m.transfer.sl == 166*MS && m.lag[1] == 25*MS && m.coast[1] == 2);
+    assert(m.transfer.sl == 192*MS && m.lag[1] == 25*MS && m.coast[1] == 2);
     assert(m.punched_position == m.transfer.stop - 10*MS);
     ural1_reset(&m);
     assert(!m.lag[0] && !m.coast[0]);
@@ -863,13 +883,13 @@ static void triggers(void)
     assert(m.s == NEG_ZERO && !m.r);
 
     /* The guards are ones after 0 / 0, so rounding in 05 carries into the
-       sign. Omega and the trigger read it after the carry. */
+       sign. Omega, the trigger and phi are read before the carry. */
     m = zero;
     m.drum[3] = 0054104;
     put(&m, 0104, 0);
     ural1_fetch(&m, 3);
     ural1_tact(&m);
-    assert(m.s == 2*SIGN && !m.extra && m.omega && m.sign);
+    assert(m.s == 2*SIGN && !m.extra && !m.omega && !m.sign && m.phi);
 
     /* 17 with the other sign inverts the digits that 16 stores. */
     m = (struct ural1){.drum = {0024100, 0174102, 0164104}};
@@ -944,6 +964,23 @@ static void extra_places(void)
     assert(m.s == 3 && !m.extra && !m.r_extra);
     m = shifted(1, 3, 005, SIGN | SIGN/4*3);
     assert(!m.s && !m.extra);
+
+    /* A count of -0 leaves the sign of R beside digit 35. 05 then multiplies
+       by 1 1/2: -1/2 - 3/4 overflows and -1/2 - 3/16 = -11/16. */
+    m = shifted(0, SIGN | SIGN/2, 005, SIGN/2);
+    assert(m.s == (NEG_ZERO ^ (SIGN + SIGN/4)) && m.phi && m.omega && !m.r_sign);
+    m = shifted(0, SIGN | SIGN/2, 005, SIGN/8);
+    assert(m.s == (NEG_ZERO ^ (SIGN/16*11)) && !m.phi && m.omega);
+    /* 00 keeps the register, 17 and a shift by one place clear it. */
+    assert(shifted(0, SIGN | 1, 0, 0).r_sign);
+    assert(!shifted(0, SIGN | 1, 017, SIGN).r_sign && !shifted(1, SIGN | 1, 0, 0).r_sign);
+
+    /* The rounding carry through 35 ones comes too late for phi. The same sum
+       by plain addition sets it. */
+    for (unsigned unit = 0; unit < 2; ++unit) {
+        m = command(005, DIGITS, 1 + unit, SIGN/2);
+        assert(m.s == SIGN && !m.extra && m.phi == unit && !m.omega && !m.sign);
+    }
 
     /* 1.5 - 2 = -0.5 has no main digits and prints as -0. */
     m = shifted(1, 3, 003, 2);

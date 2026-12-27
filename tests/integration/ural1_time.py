@@ -45,11 +45,13 @@ def access(sl, address):
 
 
 class Tape:
-    def __init__(self, start):
+    def __init__(self, start, before, number, empty, after):
+        self.before, self.lead = before, number + empty
+        self.blank = before + number + empty + after
         self.zones, self.cells, self.position = {}, {}, start
 
     def layout(self):
-        return [(z, i) for z in sorted(self.zones) for i in range(18 + self.cells[z])]
+        return [(z, i) for z in sorted(self.zones) for i in range(self.blank + self.cells[z])]
 
     def give(self, zone, words, cells, T):
         """Change the layout and keep the place inside the current zone."""
@@ -68,15 +70,16 @@ def transfer(kind, tape, zone, full, first, count, T, lag, coast, start, drum):
     width = 1 + full
     last = (first + (count-1)*width) % 2048
     began = start + TURN
-    layout = tape.layout()  # cell 8 of a zone holds its number
+    layout = tape.layout()
     loop = len(layout)*T
     origin = tape.position % loop
-    where = layout.index((zone, 8))*T
+    where = layout.index((zone, tape.before))*T
     if where < origin:
         where += loop
     base = began + lag + where - origin
     delay = 0 if kind == "punch" else 30_000
-    SL = {j: base + (1+j)*T + delay for j in range(1, count + 6)}
+    # The second SL comes as the first data cell begins.
+    SL = {j: base + (tape.lead-2+j)*T + delay for j in range(1, count + 6)}
     final = (last + 2*width) % 2048 if kind == "record" else last
     end = min(x for x in edges([z - 18_000 for z in ZONES], SL[count+2], 6)
               if x > access(SL[count+2], final)[3][1])
@@ -110,7 +113,7 @@ def transfer(kind, tape, zone, full, first, count, T, lag, coast, start, drum):
                 events.append((act(tail), 2, "R", word(k-1) & mask))
     else:
         for k in range(1, count + 4):
-            cell = base + (2+k)*T
+            cell = base + (tape.lead-1+k)*T
             value = word(k-1)
             if kind == "punch":
                 for i in range(4):
@@ -167,7 +170,7 @@ def case(rng, tmp, seen):
         coasts = [rng.choice([0, 15, rng.randrange(16)]) for _ in range(2)]
         motion = dict(zip(motion, zip(lags, coasts)))
         options = ["--tape-lag", "%d,%d" % tuple(lags), "--tape-coast", "%d,%d" % tuple(coasts)]
-    punched, magnetic = Tape(start), Tape(start)
+    punched, magnetic = Tape(start, 8, 3, 2, 7), Tape(start, 15, 5, 7, 15)
     drum = [0]*2048
     deck, groups, code, held = {}, [], [], {}
     for i in range(2):
