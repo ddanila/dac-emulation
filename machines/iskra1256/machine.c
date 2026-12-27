@@ -48,7 +48,6 @@ static void entry(iskra_machine *m, bool key) {
 void iskra_machine_power(iskra_machine *m) {
   m->state = (iskra_state){.ready = true, .memory_ready = true};
   m->state.experiment = m->profile.experiment;
-  if (m->state.experiment.ram_exec) memcpy(m->state.program,m->rom,8192);
   entry(m, false);
 }
 
@@ -96,16 +95,12 @@ bool iskra_machine_contact(iskra_machine *m, unsigned sw, bool down) {
   return iskra_contact(&m->state.keyboard, sw, down);
 }
 
-static const uint8_t *program(const iskra_machine *m) {
-  return m->state.experiment.ram_exec ? m->state.program : m->rom;
-}
-
 static bool present(const iskra_machine *m, unsigned address) {
-  return (m->state.experiment.ram_exec && address>=8192) || !m->valid || m->valid[address];
+  return !m->valid || m->valid[address];
 }
 
 iskra_bus iskra_machine_observe(const iskra_machine *m) {
-  return iskra_observe(&m->state.seq, program(m));
+  return iskra_observe(&m->state.seq, m->rom);
 }
 
 iskra_state iskra_machine_save(const iskra_machine *m) { return m->state; }
@@ -122,9 +117,7 @@ bool iskra_machine_load(iskra_machine *m, const iskra_state *s) {
       s->experiment.probe_common != e.probe_common ||
       s->experiment.probe_unlisted != e.probe_unlisted ||
       s->experiment.expansion != e.expansion || s->experiment.decimal != e.decimal ||
-      s->experiment.ram_exec != e.ram_exec ||
-      (e.ram_exec && memcmp(s->program,m->rom,8192)) ||
-      s->second_bank > (e.ram_exec ? 3 : e.expansion ? 1 : 0) ||
+      s->second_bank > (e.expansion ? 1 : 0) ||
       (s->bcd.phase && (!e.decimal || s->bcd.phase>5 || s->bcd.dst>7 ||
         s->bcd.src<8 || s->bcd.src>23 || s->cpu_call || s->io.pending)) ||
       (s->io.pending && (!e.peripheral || s->cpu_call || s->reset)) ||
@@ -280,7 +273,7 @@ iskra_memory_controls iskra_machine_memory_controls(const iskra_state *s) {
   if (s->rso_enable == ISKRA_X) pulls = 0;
   p.resolved_n = iskra_resolve_pins(source, p.drive, pulls, 0);
   bool mixed = s->experiment.local_cpu_byte && (s->amp_high_n.known || s->upper_n || s->wide_n);
-  unsigned range_mask=s->experiment.ram_exec ? 0xc000 : s->experiment.expansion ? 0xe000 : 0xf000;
+  unsigned range_mask=s->experiment.expansion ? 0xe000 : 0xf000;
   p.eligible = !mixed && p.write && p.wide_n == ISKRA_HIGH && p.resolved_n.known == 0xffff &&
                (p.resolved_n.data & range_mask)==range_mask;
   return p;
@@ -345,19 +338,7 @@ static iskra_result service_call(iskra_state *s) {
   iskra_memory_bus *bus = &s->memory;
   if (!bus->answered) {
     if (!s->memory_ready) return ISKRA_MEMORY_WAIT;
-    if (s->second_bank>=2) {
-      /* A data transaction suspends the sequencer. A subsequent fetch
-       * sees the write on the answer edge, including field stores. */
-      iskra_memory_request r=bus->request;
-      if (!s->experiment.ram_exec || r.wide) return ISKRA_NEED_MEMORY_CONTROL;
-      unsigned address=4096*s->second_bank + 2*r.address + r.upper;
-      unsigned mask=r.field==1 ? 15 : r.field==2 ? 240 : 255;
-      if (r.write) {
-        if ((r.data.known & mask)!=mask) return ISKRA_UNKNOWN_INPUT;
-        s->program[address]=(s->program[address]&~mask)|(r.data.data&mask);
-      } else bus->response=(iskra_word){s->program[address],255};
-      bus->answered=true;
-    } else if (!iskra_memory_answer(bus, s->second_bank ? &s->expansion : &s->ram)) return ISKRA_NEED_MEMORY_CONTROL;
+    if (!iskra_memory_answer(bus, s->second_bank ? &s->expansion : &s->ram)) return ISKRA_NEED_MEMORY_CONTROL;
     s->events = ISKRA_EV_ANSWER;
   } else if (!s->call_withdrawn) {
     if (!bus->request.write) {
@@ -446,7 +427,7 @@ static iskra_result check_capture(iskra_machine *m, iskra_bus bus) {
   if (bus.data==0x38) {
     unsigned arg=iskra_next(bus.address,1), slot=iskra_next(bus.address,2+a);
     if (!present(m,arg) || !present(m,slot)) return ISKRA_ROM_HOLE;
-    return program(m)[arg]>63 ? ISKRA_ALIAS_PAGE : ISKRA_PROGRESS;
+    return m->rom[arg]>63 ? ISKRA_ALIAS_PAGE : ISKRA_PROGRESS;
   }
   unsigned first=(a&8 ? 8 : 16)+(a&7);
   for (unsigned i=0; i<8-(a&7); ++i) {
@@ -756,7 +737,7 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
       }
     }
     if (f0 && c.tab && (lines&4)) {
-      if (!load_m2(&next,program(m),ISKRA_LOAD_AP,old->index_n.value)) return ISKRA_NEED_MUX;
+      if (!load_m2(&next,m->rom,ISKRA_LOAD_AP,old->index_n.value)) return ISKRA_NEED_MUX;
     }
     if (f0 && c.pk && (lines&16)) {
       if (!available(m)) return ISKRA_ROM_HOLE;
@@ -768,7 +749,7 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
       next.index_n=next.sample.f;
     }
     if (f0 && c.pk && (lines&32)) {
-      if (old->index_n.known!=255 || !load_m2(&next,program(m),ISKRA_LOAD_AP,old->index_n.value))
+      if (old->index_n.known!=255 || !load_m2(&next,m->rom,ISKRA_LOAD_AP,old->index_n.value))
         return ISKRA_NEED_MUX;
     }
     if (f0 && ((c.tab && (lines&16)) || (c.pk && (lines&256)))) {
@@ -777,11 +758,11 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
       iskra_byte data={255-iskra_machine_observe(m).data,255};
       if (c.tab) input_transfer(&next,data,false);
       else idle_write(&next);
-      if (!load_m2(&next,program(m),ISKRA_LOAD_AP,c.tab ? (uint8_t)~old->saved_ap : data.value))
+      if (!load_m2(&next,m->rom,ISKRA_LOAD_AP,c.tab ? (uint8_t)~old->saved_ap : data.value))
         return ISKRA_NEED_MUX;
     }
     if (f0 && c.pk && (lines&512) &&
-        !load_m2(&next,program(m),ISKRA_LOAD_PAGE,(uint8_t)~old->page_operand)) return ISKRA_NEED_MUX;
+        !load_m2(&next,m->rom,ISKRA_LOAD_PAGE,(uint8_t)~old->page_operand)) return ISKRA_NEED_MUX;
     if (wb && c.condition && fc && (lines & 2)) idle_write(&next);
     if (c.ret) {
       if (f0 && (lines & 2)) events |= ISKRA_EV_LOAD;
@@ -843,7 +824,7 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
   for (size_t i = 0; i < sizeof actions / sizeof actions[0]; ++i) {
     if (!(events & actions[i].event)) continue;
     iskra_control in = {.pulse = actions[i].pulse, .select = sel, .t3 = t3};
-    if (!iskra_apply(&next.seq, program(m), in))
+    if (!iskra_apply(&next.seq, m->rom, in))
       return sel == 1 ? ISKRA_NEED_STACK : ISKRA_NEED_MUX;
   }
   if (events & ISKRA_EV_USP) {
