@@ -219,11 +219,50 @@ static void fetch(struct ural1 *m, unsigned pc, uint32_t modifier)
     m->command = cmd & 0777777;
 }
 
+/* A write disturbs the read amplifiers while the next few drum positions
+   pass. The limit of 27 positions is an estimate from the approximate
+   100 us of the blocking circuit (B436, B437). */
+static bool disturbed(unsigned stored, unsigned fetched)
+{
+    int d = (int)(stored >> 1 & 511) - (int)(fetched >> 1 & 511);
+    return (d >= 0 && d <= 27) || d <= -491;
+}
+
+/* Last tact of an instruction. Base is what the command register already
+   holds when the fetched command is added to it. */
+static void complete(struct ural1 *m, struct ural1_event *e, unsigned pc, uint32_t base)
+{
+    if (m->print_mode) {
+        e->listing = true;
+        e->address = m->origin;
+        e->instruction = m->original;
+        e->result = m->print_mode == 2;
+        e->accumulator = direct(m->s);
+        e->perforate = m->perforate;
+    }
+    m->phase = 0;
+    fetch(m, pc, base);
+    if (!m->stop && m->address_stop && m->pc == m->stop_address)
+        m->stop = URAL1_ADDRESS;
+    e->done = true;
+}
+
 void ural1_fetch(struct ural1 *m, unsigned entry)
 {
+    m->phase = 0;
+    m->idle = URAL1_NO_IDLE;
     fetch(m, entry, 0);
     if (!m->stop && m->address_stop && m->pc == m->stop_address)
         m->stop = URAL1_ADDRESS;
+}
+
+/* B433, B326: eleven ones clear all twelve bits and end indexing. */
+static void end_loop(struct ural1 *m)
+{
+    if ((m->f & 03777) == 03777) {
+        m->f = 0;
+        m->indexing = false;
+    }
 }
 
 static struct ural1_zone *find_zone(struct ural1_media *media, unsigned number)
@@ -471,6 +510,20 @@ struct ural1_event ural1_tact_trace(struct ural1 *m, struct ural1_arithmetic *tr
         trace->op = 0;
     if (m->stop)
         return event;
+    if (m->idle) {
+        event.idle = m->idle;
+        m->idle = URAL1_NO_IDLE;
+        m->decoder = 0;
+        if (event.idle == URAL1_IDLE_SKIP && m->phi && m->response == URAL1_STOP)
+            m->stop = URAL1_OVERFLOW;
+        complete(m, &event, m->pc, m->hold_command ? m->command : 0);
+        return event;
+    }
+    if (m->phase && m->decoder == 030) {
+        /* B443, B445: the modifier waits in the command register. */
+        complete(m, &event, m->pc, m->command);
+        return event;
+    }
     unsigned op = (m->command >> 12) & 037;
     unsigned addr = m->command & 03777;
     bool full = (m->command & 04000) && !(addr & 1);
@@ -478,7 +531,8 @@ struct ural1_event ural1_tact_trace(struct ural1 *m, struct ural1_arithmetic *tr
     if (full)
         x |= m->drum[addr+1];
     unsigned next = m->pc + 1;
-    uint32_t modifier = 0;
+    uint32_t base;
+    bool skip = false, stored = false;
     if (m->device) {
         if (!group_tact(m, &event))
             return event;
@@ -553,12 +607,14 @@ struct ural1_event ural1_tact_trace(struct ural1 *m, struct ural1_arithmetic *tr
         } else {
             bool zero = m->omega;
             store(m, &event, addr, full);
+            stored = event.writes;
             transfer(m, m->exponent);
             m->omega = zero;
         }
         break;
     case 016:
         store(m, &event, addr, full);
+        stored = event.writes;
         m->omega = m->s >> 36;
         break;
     case 017:
@@ -574,24 +630,31 @@ struct ural1_event ural1_tact_trace(struct ural1 *m, struct ural1_arithmetic *tr
         break;
     case 023:
         if ((addr & 7) && (m->keys & (1u << ((addr & 7) - 1))))
-            ++next;
+            skip = true;
         break;
     case 024:
-        if (m->indexing && (m->f & 03777) != 03777) {
+        if (m->indexing) {
             unsigned step = m->f & 04000 ? 1 : 2;
             m->f = (m->f & 04000) | ((m->f + step) & 03777);
             next = addr;
+            end_loop(m);
         }
         break;
     case 025:
         m->f = ~m->command & 07777;
         m->indexing = true;
+        end_loop(m);
         break;
     case 030:
-        modifier = m->drum[addr];
-        if (modifier & 0400000)
-            modifier ^= 0377777;
-        break;
+        base = m->drum[addr];
+        if (base & 0400000)
+            base ^= 0377777;
+        if (m->hold_command)
+            base += m->original;
+        m->command = (base & 0777777) + (base >> 18);
+        m->pc = m->repeat ? m->origin : next & 03777;
+        m->phase = 1;
+        return event;
     case 031:
         m->start = m->command & 07777;
         fetch(m, next, 0);
@@ -612,34 +675,34 @@ struct ural1_event ural1_tact_trace(struct ural1 *m, struct ural1_arithmetic *tr
         break;
     }
     m->phi_lamp |= m->phi;
-    if (m->phi && m->response != URAL1_BLOCK) {
-        ++next;
-        if (m->response == URAL1_STOP)
-            m->stop = URAL1_OVERFLOW;
-    }
+    if (m->phi && m->response != URAL1_BLOCK)
+        skip = true;
 finish:
-    if (m->print_mode) {
-        event.listing = true;
-        event.address = m->origin;
-        event.instruction = m->original;
-        event.result = m->print_mode == 2;
-        event.accumulator = direct(m->s);
-        event.perforate = m->perforate;
+    if (m->repeat)
+        next = m->origin;
+    /* M102: when clearing is inhibited the command register adds. */
+    base = m->hold_command ? m->original : 0;
+    if (skip) {
+        /* B450: the skipped command arrives and the counter passes it. */
+        m->idle = URAL1_IDLE_SKIP;
+        fetch(m, next, base);
+        if (!m->repeat)
+            m->pc = (m->pc + 1) & 03777;
+    } else if (stored && disturbed(addr, next)) {
+        m->idle = URAL1_IDLE_RETRY;
+        m->pc = next & 03777;
+        m->command = base;
+    } else {
+        complete(m, &event, next, base);
     }
     m->phase = 0;
-    /* M102: when clearing is inhibited the command register adds. */
-    if (m->hold_command)
-        modifier += m->original;
-    fetch(m, m->repeat ? m->origin : next, modifier);
-    if (!m->stop && m->address_stop && m->pc == m->stop_address)
-        m->stop = URAL1_ADDRESS;
-    event.done = true;
     return event;
 }
 
 void ural1_reset(struct ural1 *m)
 {
     m->pc = m->f = m->phase = m->decoder = 0;
+    m->idle = URAL1_NO_IDLE;
     m->indexing = m->initial = m->seeking = false;
     m->device = URAL1_IDLE;
     m->zone = m->progress = m->length = 0;
@@ -679,8 +742,10 @@ void ural1_enter_number(struct ural1 *m, uint64_t number)
 
 void ural1_enter_command(struct ural1 *m, unsigned command)
 {
-    if (!m->phase && !m->device)
+    if (!m->phase && !m->device) {
         m->command = command & 0777777;
+        m->idle = URAL1_NO_IDLE;
+    }
 }
 
 uint64_t ural1_control(const struct ural1 *m)
@@ -702,12 +767,13 @@ struct ural1_event ural1_print(struct ural1 *m)
 struct ural1_event ural1_step(struct ural1 *m)
 {
     struct ural1_event e = {0};
-    if (m->device || (m->print_mode != 1 && ((m->command >> 12) & 037) == 031))
+    if (m->device || (!m->idle && !m->phase && m->print_mode != 1 &&
+                      ((m->command >> 12) & 037) == 031))
         return e;
     ural1_resume(m);
     do {
         e = ural1_tact(m);
-    } while (!m->stop && !m->split && !e.done);
+    } while (!m->stop && !m->split && !e.done && !m->idle);
     ural1_pause(m);
     return e;
 }

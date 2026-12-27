@@ -20,12 +20,45 @@ One JSON object per architectural tact uses decimal integers. S is the
 raw modified ones' complement accumulator, split
 between the 37 main positions (`s`) and six additional positions
 (`extra`). R is a direct-code word. F is the complemented loop register.
-On `done=1`, PC and command describe the next fetch, including indexing
-and modification. Intermediate tacts hold PC and command. Each write
+`done=1` marks the last tact of an instruction. PC and command then
+describe the next fetch, including indexing and modification. During 07
+and the first tact of 15 they stay unchanged. Each write
 reports a half-address and new contents, including unchanged values.
 Print and line advance are logical events. The trace ends on a machine
 stop or on reaching the budget. The runner excludes drum rotational delays
 and device mechanics.
+
+### Added tacts
+
+Page numbers in this section refer to volume III of the technical
+description (B, by PDF file number) and to M and Z below. K is the address
+of the running command.
+
+- 30 takes two tacts. The first ends with PC K+1 and the modifier in the
+  command register, the 17 number bits inverted if it is negative. The second
+  adds the command from K+1 (B443 p. 177, B445 p. 175).
+- A skip after φ or 23 adds an idle tact. The running command ends with PC
+  K+2 and the skipped command in the register. The idle tact fetches from
+  K+2 (B315 p. 168, B450 p. 171). A stop on φ comes at its end (Z7 p. 6,
+  M98 p. 97).
+- A store by 16 or 15 that disturbs the next fetch ends with PC K+1 and
+  the register clear. An idle tact repeats the fetch (B323 p. 182,
+  B324 p. 184, M128–129 pp. 127–128). With d the stored minus the fetched
+  position, `address >> 1 & 511`, this happens for d from 0 to 27 and
+  from −491 down. The limit of 27 is an estimate from an approximate
+  100 µs. The second range and the ignored low bit are inferences from
+  fig. 12.27 (B437).
+
+`idle` is `skip` or `retry` on idle tacts and `none` on all others. An idle
+tact belongs to the instruction that caused it. `origin` and `original`
+still name that instruction, `decoder` is 0 and only the idle row has
+`done=1`. S, R, ω, φ and the drum do not change.
+
+The model assumes that a store suppressed by the drum write inhibit
+disturbs nothing. With command repeat on, the counter stays at K and a
+skip still takes its idle tact. With clearing of the command register
+inhibited, every fetch adds to it, including the one in an idle tact.
+The rules do not cover these switch combinations.
 
 ## Arithmetic diagnostics
 
@@ -99,7 +132,7 @@ counter and all 2048 halves. Each `--resume-at` consumes one matching
 executed 37 address in order, in octal, retaining its halt in the trace.
 
 `origin` and `original` name the instruction being executed, `decoder`
-its opcode. During a group transfer `device` indicates punched input (1),
+its opcode, or 0 in an idle tact. During a group transfer `device` indicates punched input (1),
 magnetic playback (2) or recording (3). It returns to idle (0) on
 completion. `zone`, `progress` and `length` remain available until the
 next selection. Counts are in drum halves. `committed` marks a completed
@@ -171,6 +204,10 @@ the more detailed transfers below.
   Zhdanyuk Z7 p. 6 gives the φ switches. The implementation applies
   modification before indexing and represents the inactive initial
   counter separately from an active zero register.
+- When the low eleven bits of the loop counter reach 3777, by 24 or by
+  25 0000 or 4000, all twelve bits clear and indexing ends in that tact.
+  That 24 still jumps. A later 24 falls through until the next 25
+  (B433 p. 187, B326 p. 188).
 
 Open readings are for diagnostic replay only. For 06 with two zero
 operands the model uses sign parity. For division by zero
@@ -215,8 +252,11 @@ settle the alternatives in the
   command accumulation and address stop before execution. Release a
   tape interlock and call `ural1_resume` to search. `ural1_reset` leaves
   drum, S, R and command intact. `ural1_step` excludes groups and
-  completes division and normalization unless `split` selects individual
-  tacts. The reported split normalization malfunction has no specified
+  completes 07, 15 and 30 (B443 p. 177, Z5–6 pp. 4–5) unless `split`
+  selects individual tacts. Each idle tact needs its own press. A pause
+  keeps a pending idle tact. Reset, `ural1_fetch` and entering a command
+  discard it. Address stop and program print wait for the end of the
+  instruction, including its idle tact. The reported split normalization malfunction has no specified
   numerical result and is not simulated. Use `ural1_tact` for debugging
   within a group.
 - Z7–8 pp. 6–7 distinguish the φ lamp from overflow control.
@@ -244,7 +284,9 @@ with `python3 quorum/media.py`.
 Instantiate one standalone module per machine, call `_initialize` and
 `ural_boot`. The [binding](../../runners/browser/ural.c) defines the switch
 and action numbers and the ordered Float64 snapshot (all integers fit
-exactly). Action zero observes without advancing. Copy the snapshot
+exactly). The last two entries give the kind of the tact just made and
+of a pending idle tact (0 none, 1 skip, 2 retry).
+Action zero observes without advancing. Copy the snapshot
 before the next action. Drum and exported zones are Uint32 arrays.
 Stage up to 4,000,000 bytes at `ural_buffer` and mount only while stopped.
 A failed mount preserves the previous medium. The worker supplies

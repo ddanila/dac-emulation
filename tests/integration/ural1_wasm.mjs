@@ -16,9 +16,10 @@ for(const path of process.argv.slice(2)){
   let drum=new Uint32Array(2048);
   for(const [index,row] of rows.entries()){
     if(index===4) { u.ural_action(3,0); u.ural_action(2,0); }
-    const s=new Float64Array(u.memory.buffer,u.ural_action(6,0),33);
+    const s=new Float64Array(u.memory.buffer,u.ural_action(6,0),41);
     for(const [i,key] of "pc command s r extra omega phi - f decoder device zone progress length".split(" ").entries())
       if(key!=="-") assert.equal(s[i],row[key],key+" at "+index);
+    assert.equal(["none","skip","retry"][s[40]],row.idle);
     assert.equal(s[19],row.io.length?row.io[0][0]==="print"?1:2:0);
     if(s[19]) assert.equal(s[20],row.io[0][1]);
     for (const [a,v] of row.writes) drum[a]=v;

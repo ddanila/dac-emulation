@@ -21,7 +21,7 @@ with TemporaryDirectory(dir="build") as tmp:
 0010 340000
 0011 310020
 0012 020002
-0013 000020
+0013 160020
 0014 370020
 0020 123456
 0021 234567
@@ -50,6 +50,23 @@ with TemporaryDirectory(dir="build") as tmp:
     partial = json.loads(subprocess.check_output(
         ["build/ural1-run", image, "--summary", "--max-tacts", "1"]))
     assert partial["reason"] == "budget" and partial["instructions"] == 0
+
+    # Idle tacts are rows of the instruction that caused them.
+    image.write_text("""entry 0000
+0000 020020
+0001 010020
+0002 000000
+0003 160010
+0004 370000
+0020 300000
+""")
+    args = ["build/ural1-run", image, "--max-tacts", "20"]
+    trace = list(map(json.loads, subprocess.check_output(args).splitlines()))
+    assert [(t["idle"], t["done"], t["origin"], t["decoder"]) for t in trace] == [
+        ("none", 1, 0, 0o02), ("none", 0, 1, 0o01), ("skip", 1, 1, 0),
+        ("none", 0, 3, 0o16), ("retry", 1, 3, 0), ("none", 1, 4, 0o37)]
+    result = json.loads(subprocess.check_output([*args, "--summary"]))
+    assert result["tacts"] == 6 and result["instructions"] == 4
 
     # Compare a product and a four-tact division with the ordinary trace.
     detail = Path(tmp) / "arithmetic"

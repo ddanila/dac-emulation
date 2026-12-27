@@ -10,6 +10,8 @@ enum ural1_stop {
     URAL1_PAUSED, URAL1_ADDRESS, URAL1_INTERLOCK, URAL1_PROTECTED, URAL1_MEDIA_ERROR
 };
 enum ural1_output { URAL1_NONE, URAL1_PRINT, URAL1_FEED };
+/* Tacts with an empty decoder, owned by the instruction that caused them. */
+enum ural1_idle { URAL1_NO_IDLE, URAL1_IDLE_SKIP, URAL1_IDLE_RETRY };
 enum ural1_device { URAL1_IDLE, URAL1_PUNCH, URAL1_PLAY, URAL1_RECORD };
 
 struct ural1_zone {
@@ -27,7 +29,8 @@ struct ural1_media {
 };
 
 struct ural1_event {
-    bool done;
+    bool done;               /* last tact of an instruction, idle ones included */
+    enum ural1_idle idle;
     unsigned writes, first;  /* contiguous half cells, values in drum */
     enum ural1_output output;
     uint64_t value;
@@ -70,6 +73,7 @@ struct ural1 {
     /* Sequencing state, retained across calls. */
     bool indexing, quotient_negative, equal_magnitudes;
     unsigned phase;
+    enum ural1_idle idle; /* the next tact is idle */
     uint64_t exponent, quotient;
     bool initial, seeking;
     unsigned start, origin, original;

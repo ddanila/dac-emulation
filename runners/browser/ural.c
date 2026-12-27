@@ -93,7 +93,8 @@ API double *ural_action(unsigned action, double value) {
         m.magnetic.writable,ticks,changes,event.output,event.value,event.listing,
         event.address,event.instruction,event.result,event.accumulator,event.decimal,
         event.perforate,event.writes,event.first,m.origin,m.original,m.seeking,
-        m.hold_command,m.repeat,m.drum_block,m.magnetic_block,m.split,m.print_mode,m.response};
+        m.hold_command,m.repeat,m.drum_block,m.magnetic_block,m.split,m.print_mode,m.response,
+        event.idle,m.idle};
     _Static_assert(sizeof values <= sizeof state, "snapshot capacity");
     memcpy(state,values,sizeof values);
     return state;

@@ -31,6 +31,8 @@ static bool load(struct ural1 *m, FILE *image)
 static const char *const reason[] = {"none", "halt", "overflow", "unsupported",
         "paused", "address", "interlock", "protected", "media-error"};
 
+static const char *const idle[] = {"none", "skip", "retry"};
+
 static void report(const struct ural1 *m, struct ural1_event e)
 {
     printf("{\"pc\":%u,\"command\":%" PRIu32 ",\"s\":%" PRIu64 ",\"r\":%" PRIu64
@@ -44,9 +46,10 @@ static void report(const struct ural1 *m, struct ural1_event e)
     if (e.output)
         printf("[\"%s\",%" PRIu64 "]", e.output == URAL1_PRINT ? "print" : "feed", e.value);
     printf("],\"decoder\":%u,\"device\":%u,\"zone\":%u,\"progress\":%u,"
-           "\"length\":%u,\"committed\":%d,\"origin\":%u,\"original\":%u}\n",
+           "\"length\":%u,\"committed\":%d,\"origin\":%u,\"original\":%u,"
+           "\"idle\":\"%s\"}\n",
            m->decoder, m->device, m->zone, m->progress, m->length,
-           e.committed, m->origin, m->original);
+           e.committed, m->origin, m->original, idle[e.idle]);
 }
 
 struct counts {

@@ -141,6 +141,7 @@ static void control(void)
     m = (struct ural1){.drum = {0300010, 0544130, [010] = 0502360}};
     ural1_fetch(&m, 0);
     ural1_tact(&m);
+    ural1_tact(&m);
     assert(m.command == 0441550 && m.drum[1] == 0544130); /* M129 */
 
     m = (struct ural1){.drum = {0160001, 0, [03777] = 0020010, [010] = 0370010}};
@@ -148,7 +149,8 @@ static void control(void)
     ural1_tact(&m);
     assert(m.pc == 0);
     struct ural1_event event = ural1_tact(&m);
-    assert(event.first == 1 && event.writes == 1 && m.command == 0370010);
+    assert(event.first == 1 && event.writes == 1 && !event.done);
+    assert(ural1_tact(&m).idle == URAL1_IDLE_RETRY && m.command == 0370010);
     ural1_tact(&m);
     assert(m.stop == URAL1_HALT && m.pc == 2);
 
@@ -156,6 +158,7 @@ static void control(void)
                        .response = URAL1_STOP};
     ural1_fetch(&m, 0);
     ural1_tact(&m);
+    assert(!ural1_tact(&m).done && !m.stop && m.phi && m.pc == 3);
     ural1_tact(&m);
     assert(m.stop == URAL1_OVERFLOW && m.phi && m.pc == 3 && m.s == SIGN);
     m.stop = URAL1_RUNNING;
@@ -163,6 +166,141 @@ static void control(void)
     event = ural1_tact(&m);
     assert(event.writes == 2 && m.drum[012] == 0200000 && !m.drum[013]);
     assert(m.s == (1u << 18) && m.s == m.r && !m.omega);
+}
+
+/* A row is a tact with the state after it. */
+static void row(struct ural1 *m, bool done, enum ural1_idle idle, unsigned pc,
+                unsigned command, unsigned decoder)
+{
+    struct ural1_arithmetic t;
+    uint64_t s = m->s, r = m->r;
+    bool omega = m->omega, phi = m->phi;
+    struct ural1_event e = ural1_tact_trace(m, &t);
+    assert(e.done == done && e.idle == idle);
+    assert(m->pc == pc && m->command == command && m->decoder == decoder);
+    if (idle)
+        assert(m->s == s && m->r == r && m->omega == omega && m->phi == phi &&
+               !e.writes && !e.output && !t.op);
+}
+
+static void retry(void)
+{
+    static const struct { unsigned stored, fetched; bool repeat; } cases[] = {
+        {0110, 0100, true}, {0200, 0101, false},      /* fig. 12.28 */
+        {0100, 0100, true}, {0076, 0100, false},      /* d = 0, -1 */
+        {0166, 0100, true}, {0167, 0100, true},       /* d = 27 */
+        {0170, 0100, false},                          /* d = 28 */
+        {0022, 01750, true}, {0024, 01750, false},    /* d = -491, -490 */
+        {0110, 02100, true}, {02022, 01750, true},    /* other drum half */
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        unsigned a = cases[i].stored, next = cases[i].fetched;
+        for (unsigned op = 015; op <= 016; ++op) {
+            struct ural1 m = {.s = SIGN / 2};
+            m.drum[next-1] = op << 12 | a;
+            m.drum[next] = 0220003;
+            ural1_fetch(&m, next-1);
+            if (op == 015)
+                row(&m, false, URAL1_NO_IDLE, next-1, op << 12 | a, op);
+            bool repeat = cases[i].repeat;
+            /* Storing into the next command changes what is fetched. */
+            unsigned command = a == next ? 0200000 : 0220003;
+            row(&m, !repeat, URAL1_NO_IDLE, next, repeat ? 0 : command, op);
+            assert(m.drum[a] == 0200000);
+            if (repeat) {
+                assert(m.origin == next-1);
+                row(&m, true, URAL1_IDLE_RETRY, next, command, 0);
+                assert(m.origin == next-1);
+            }
+            /* No write, no disturbance. */
+            m.drum_block = true;
+            ural1_fetch(&m, next-1);
+            while (!ural1_tact(&m).done)
+                ;
+            assert(m.decoder == op);
+        }
+    }
+}
+
+static void skips(void)
+{
+    /* 3/4 + 3/4 sets phi. The skipped command and its successor are indexed. */
+    struct ural1 m = {.drum = {0250002, 0020010, 0010010, 0420100, 0420200, 0370000,
+                               [010] = 0300000}};
+    ural1_fetch(&m, 0);
+    ural1_tact(&m);
+    ural1_tact(&m);
+    row(&m, false, URAL1_NO_IDLE, 4, 0420076, 001);
+    assert(m.phi);
+    row(&m, true, URAL1_IDLE_SKIP, 4, 0420176, 0);
+    assert(m.phi && !m.stop && m.origin == 2 && m.original == 0010010);
+    ural1_tact(&m);
+    assert(!m.phi && m.origin == 4);
+
+    m.response = URAL1_BLOCK;
+    ural1_fetch(&m, 1);
+    ural1_tact(&m);
+    row(&m, true, URAL1_NO_IDLE, 3, 0420076, 001);
+    assert(m.phi);
+
+    /* Key 2 skips across the end of the drum. It never stops on phi. */
+    m = (struct ural1){.drum = {0220005, [03776] = 0230002, 0310000},
+                       .keys = 2, .response = URAL1_STOP};
+    ural1_fetch(&m, 03776);
+    row(&m, false, URAL1_NO_IDLE, 0, 0310000, 023);
+    row(&m, true, URAL1_IDLE_SKIP, 0, 0220005, 0);
+    assert(!m.stop);
+    m.keys = 1;
+    ural1_fetch(&m, 03776);
+    row(&m, true, URAL1_NO_IDLE, 03777, 0310000, 023);
+}
+
+static void modification(void)
+{
+    /* The second 30 is itself modified to use 0011. Its negative modifier
+       -1 becomes 777776 and takes one from the command. */
+    struct ural1 m = {.drum = {0300010, 0300010, 0020101,
+                               [010] = 1, 0400001}};
+    ural1_fetch(&m, 0);
+    row(&m, false, URAL1_NO_IDLE, 1, 0000001, 030);
+    row(&m, true, URAL1_NO_IDLE, 1, 0300011, 030);
+    row(&m, false, URAL1_NO_IDLE, 2, 0777776, 030);
+    assert(m.origin == 1 && m.original == 0300011);
+    row(&m, true, URAL1_NO_IDLE, 2, 0020100, 030);
+}
+
+static void loops(void)
+{
+    struct ural1 m = {.drum = {0250002, 0240001, 0420100, 0240001}};
+    ural1_fetch(&m, 0);
+    row(&m, true, URAL1_NO_IDLE, 1, 0240001, 025);
+    assert(m.f == 07775);
+    row(&m, true, URAL1_NO_IDLE, 1, 0240001, 024);
+    assert(m.f == 07776 && m.indexing);
+    row(&m, true, URAL1_NO_IDLE, 1, 0240001, 024);  /* the last step jumps */
+    assert(!m.f && !m.indexing);
+    row(&m, true, URAL1_NO_IDLE, 2, 0420100, 024);
+    assert(!m.f);
+
+    /* A full loop counts in twos. */
+    m.drum[0] = 0254004;
+    ural1_fetch(&m, 0);
+    ural1_tact(&m);
+    assert(m.f == 03773);
+    ural1_tact(&m);
+    assert(m.f == 03775 && m.pc == 1);
+    ural1_tact(&m);
+    assert(!m.f && !m.indexing && m.pc == 1);
+
+    for (unsigned width = 0; width <= 04000; width += 04000) {
+        m.drum[0] = 0250000 | width;
+        ural1_fetch(&m, 0);
+        m.f = 07000;
+        ural1_tact(&m);
+        assert(!m.f && !m.indexing);
+        ural1_tact(&m);
+        assert(m.pc == 2 && !m.f);
+    }
 }
 
 static void punched(void)
@@ -338,8 +476,65 @@ static void panel(void)
     assert(m.phi && !m.phi_lamp);
 }
 
+/* Each idle tact needs its own press. Panel actions wait for the end of
+   the instruction. */
+static void presses(void)
+{
+    struct ural1 m = {.drum = {0300020, 0150011, 0230001, 0310000, 0220000},
+                      .s = SIGN / 2, .keys = 1, .print_mode = 2,
+                      .address_stop = true, .stop_address = 2};
+    ural1_fetch(&m, 0);
+    struct ural1_event e = ural1_step(&m);
+    assert(e.done && e.listing && m.pc == 1 && m.command == 0150011);
+    e = ural1_step(&m);  /* both tacts of 15 */
+    assert(!e.done && !e.listing && e.writes == 1 && m.pc == 2 && !m.command);
+    assert(m.stop == URAL1_PAUSED);
+    e = ural1_step(&m);
+    assert(e.done && e.listing && e.address == 1 && e.idle == URAL1_IDLE_RETRY);
+    assert(m.stop == URAL1_ADDRESS && m.command == 0230001);
+    assert(!ural1_step(&m).listing && m.pc == 4 && m.command == 0310000);
+    e = ural1_step(&m);  /* a skipped 31 in the register does not lock the button */
+    assert(e.done && e.listing && e.address == 2 && m.pc == 4 && m.command == 0220000);
+
+    /* Stop on phi comes with the second press. Entering a command, a new
+       fetch or reset drops the pending tact. */
+    m = (struct ural1){.drum = {0010010, 0, 0370000, [010] = 0300000},
+                       .s = SIGN / 2, .response = URAL1_STOP};
+    for (unsigned i = 0; i < 4; ++i) {
+        m.s = SIGN / 2;
+        ural1_fetch(&m, 0);
+        ural1_step(&m);
+        assert(m.stop == URAL1_PAUSED && m.phi && m.pc == 2);
+        if (i == 0) {
+            e = ural1_step(&m);
+            assert(e.done && m.stop == URAL1_OVERFLOW && m.command == 0370000);
+        } else if (i == 1) {
+            ural1_enter_command(&m, 0220007);
+            assert(ural1_step(&m).done && m.decoder == 022 && m.pc == 7);
+        } else {
+            if (i == 2)
+                ural1_reset(&m);
+            ural1_fetch(&m, 2);
+            assert(ural1_step(&m).done && m.stop == URAL1_HALT);
+        }
+    }
+
+    /* Repeat holds the counter and still takes the idle tact. */
+    m.repeat = true;
+    m.response = URAL1_SKIP;
+    m.s = SIGN / 2;
+    ural1_fetch(&m, 0);
+    assert(!ural1_step(&m).done && !m.pc);
+    assert(ural1_step(&m).done && !m.pc && m.command == 0010010);
+}
+
 int main(void)
 {
+    retry();
+    skips();
+    modification();
+    loops();
+    presses();
     arithmetic();
     division();
     control();
