@@ -25,8 +25,8 @@ describe the next fetch, including indexing and modification. During 07
 and the first tact of 15 they stay unchanged. Each write
 reports a half-address and new contents, including unchanged values.
 Print and line advance are logical events. The trace ends on a machine
-stop or on reaching the budget. The runner excludes drum rotational delays
-and device mechanics.
+stop or on reaching the budget. Real time is a separate count, described
+below.
 
 ### Added tacts
 
@@ -59,6 +59,54 @@ disturbs nothing. With command repeat on, the counter stays at K and a
 skip still takes its idle tact. With clearing of the command register
 inhibited, every fetch adds to it, including the one in an idle tact.
 The rules do not cover these switch combinations.
+
+## Real time
+
+The core counts elapsed time since power-on in whole nanoseconds. Page
+numbers are those of volume III (B) unless marked T, Y or M. Y198 is p. 198
+of Yushchenko (1963), Sm9 is p. 9 of Smolnikov.
+
+- A tact is one drum turn, 10 ms (T14 fig. 7.2, B55, Y198). Every counted
+  tact adds one turn, idle tacts included. Instructions start at drum
+  phase 0. A stopped machine adds nothing.
+- A finished group replaces its counted tacts by its real time. Until its
+  last tact the count is provisional. The last tact also sets S and R.
+  The tact count itself never includes waits.
+- A tape cell takes 13 ms (B498, B520). The setting accepts 11,818,181 to
+  14,444,444 ns (Y198, B527). A half word takes a whole cell (B242, B373).
+- Each tape is a loop of zones in number order. A zone has one number cell,
+  two blanks, its data and 15 blanks (B261, B357, B372). Its data cells
+  never become fewer. Loaded magnetic lines take one cell each. If a zone is
+  read as halves, it then keeps a cell for each half. All intervals after
+  the header of a punched zone count as data, a punched gap too.
+- The tape starts at the end of the first tact and stops at the first tact
+  boundary after the end signal. One idle tact follows (B370–371). The
+  search takes the first number cell that passes completely. Start-up and
+  coasting take no time, because the books give none.
+- Initial input has no tact of 31. Its search tact is the first.
+- The end signal waits for four drum pulses of the last word and the next
+  C4 pulse (B226–227, B241–242, B370, B420). A recording first reads two
+  more words, full or half to match the group (B370).
+- After input S holds the last word and R the rows of the next cell that
+  came before the end (B264–269, B285–291, B379, B518 fig. 10.6). After a
+  recording they normally hold the two extra words (B371). If the end comes
+  later than one more cell, S takes R once more (B352, B489 p. 125). A slow
+  drum access can then leave part of a word in each. ω does not change.
+- Commands 32 and 34 start a line of 600 ms, or 400 ms with the punch
+  (B328–329, Y198, Sm9). A new line waits whole tacts for the previous one.
+  Set the line time yourself, `perforate` does not change it. Listing
+  modes and the print button take no line time.
+
+Call `ural1_set_timing` for the cell time, the start position of both tapes
+and the line time. It refuses bad values and calls during a transfer. Reset
+keeps the settings, the elapsed time and the tape positions. After a group
+`transfer` in the machine structure gives its times, words, S and R.
+
+In the runner use `--cell-time NS`, `--tape-start NS` and `--line-time NS`.
+`--elapsed` adds `elapsed` to the final `--summary` object. `--transfers PATH`
+writes one line per finished group. The path may be `/dev/stderr`. Times are
+decimal ns, words and registers octal. `origin` and `zone` are tape
+positions, `words` are the last word and the three after it.
 
 ## Arithmetic diagnostics
 
@@ -241,8 +289,7 @@ settle the alternatives in the
   3772 short halves or 3772 address span in full mode (octal). The units
   remain uncertain.
 - Logical scheduling uses a selection tact for 31, one search tact and
-  one tact per item. Initial start begins in search. S, R and ω are
-  retained across the group as a modeling convention. A paused transfer
+  one tact per item. Initial start begins in search. A paused transfer
   retains its place. Reset discards a pending recording, keeping the prior
   zone intact. These are replay conventions. Z5 p. 4 excludes groups
   from its pause guarantee.
@@ -284,8 +331,11 @@ with `python3 quorum/media.py`.
 Instantiate one standalone module per machine, call `_initialize` and
 `ural_boot`. The [binding](../../runners/browser/ural.c) defines the switch
 and action numbers and the ordered Float64 snapshot (all integers fit
-exactly). The last two entries give the kind of the tact just made and
-of a pending idle tact (0 none, 1 skip, 2 retry).
+exactly). Entries 40 and 41 give the kind of the tact just made and
+of a pending idle tact (0 none, 1 skip, 2 retry). Entry 42 is the elapsed
+time in ns, exact for the first 104 days. `ural_timing` sets the cell time,
+tape start and line time and returns 0 if it refuses them. A mounted tape
+begins at the tape start.
 Action zero observes without advancing. Copy the snapshot
 before the next action. Drum and exported zones are Uint32 arrays.
 Stage up to 4,000,000 bytes at `ural_buffer` and mount only while stopped.

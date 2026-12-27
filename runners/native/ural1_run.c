@@ -95,15 +95,32 @@ static struct ural1_event traced_tact(FILE *out, struct ural1 *m, const struct c
     return event;
 }
 
-static void state(FILE *out, const struct ural1 *m, const struct counts *n, bool final)
+static void log_transfer(FILE *out, const struct ural1_transfer *t)
+{
+    static const char *const names[] = {"none", "punch", "read", "record"};
+    fprintf(out, "transfer kind=%s full=%d count=%u last=%04o cell=%" PRIu64
+            " start=%" PRIu64 " origin=%" PRIu64 " zone=%" PRIu64 " loop=%" PRIu64
+            " sl=%" PRIu64 " end=%" PRIu64 " stop=%" PRIu64 " done=%" PRIu64
+            " words=%012" PRIo64 ",%012" PRIo64 ",%012" PRIo64 ",%012" PRIo64
+            " s=%012" PRIo64 " r=%012" PRIo64 "\n",
+            names[t->kind], t->full, t->count, t->last, t->cell, t->start, t->origin,
+            t->zone, t->loop, t->sl, t->end, t->stop, t->done,
+            t->words[0], t->words[1], t->words[2], t->words[3], t->s, t->r);
+}
+
+static void state(FILE *out, const struct ural1 *m, const struct counts *n, bool final,
+                  bool elapsed)
 {
     fprintf(out, "\"reason\":\"%s\",\"pc\":\"%04o\",\"command\":\"%06" PRIo32 "\""
             ",\"S\":\"%013" PRIo64 "\",\"R\":\"%012" PRIo64 "\",\"counter\":\"%04o\""
             ",\"phi\":%s,\"omega\":%s,\"tacts\":%" PRIu64 ",\"instructions\":%" PRIu64
-            ",\"magnetic_reads\":%" PRIu64 "}\n",
+            ",\"magnetic_reads\":%" PRIu64,
             final && !m->stop ? "budget" : reason[m->stop], m->pc, m->command,
             m->s, m->r, m->f, m->phi ? "true" : "false", m->omega ? "true" : "false",
             n->tacts, n->instructions, n->magnetic_reads);
+    if (elapsed)
+        fprintf(out, ",\"elapsed\":%" PRIu64, m->elapsed);
+    fputs("}\n", out);
 }
 
 static void checkpoint(FILE *out, const struct ural1 *m, const struct counts *n,
@@ -116,7 +133,7 @@ static void checkpoint(FILE *out, const struct ural1 *m, const struct counts *n,
         fprintf(out, "\"%04o\",", m->zone);
     else
         fputs("null,", out);
-    state(out, m, n, false);
+    state(out, m, n, false, false);
 }
 
 static bool tape(struct ural1_media *media, const char *path, bool magnetic)
@@ -192,13 +209,16 @@ int main(int argc, char **argv)
     };
     uint64_t budget = 0;
     const char *path = NULL, *mount = NULL, *drum = NULL, *output = NULL;
-    const char *checks = NULL, *arithmetic = NULL;
-    bool summary = false, selected[2048] = {false}, has_selection = false;
+    const char *checks = NULL, *arithmetic = NULL, *transfers = NULL;
+    uint64_t cell = URAL1_CELL_NS, start = 0, line = URAL1_LINE_NS;
+    bool summary = false, elapsed = false, selected[2048] = {false}, has_selection = false;
     unsigned stops[2048], count = 0, resume = 0;
     for (int i = 1; i < argc; ++i) {
         const char *arg = argv[i];
         if (!strcmp(arg, "--max-tacts") || !strcmp(arg, "--keys") ||
-            !strcmp(arg, "--resume-at") || !strcmp(arg, "--checkpoint-at")) {
+            !strcmp(arg, "--resume-at") || !strcmp(arg, "--checkpoint-at") ||
+            !strcmp(arg, "--cell-time") || !strcmp(arg, "--tape-start") ||
+            !strcmp(arg, "--line-time")) {
             bool select_pc = !strcmp(arg, "--checkpoint-at");
             bool octal = select_pc || !strcmp(arg, "--resume-at");
             if (++i == argc || argv[i][0] < '0' || argv[i][0] > '9')
@@ -221,6 +241,12 @@ int main(int argc, char **argv)
                 if (value > 127)
                     goto usage;
                 machine.keys = value;
+            } else if (!strcmp(arg, "--cell-time")) {
+                cell = value;
+            } else if (!strcmp(arg, "--tape-start")) {
+                start = value;
+            } else if (!strcmp(arg, "--line-time")) {
+                line = value;
             } else {
                 budget = value;
             }
@@ -238,6 +264,10 @@ int main(int argc, char **argv)
             output = argv[++i];
         } else if (!strcmp(arg, "--summary")) {
             summary = true;
+        } else if (!strcmp(arg, "--elapsed")) {
+            elapsed = true;
+        } else if (!strcmp(arg, "--transfers") && !transfers && i+1 < argc) {
+            transfers = argv[++i];
         } else if (!strcmp(arg, "--checkpoints") && !checks && i+1 < argc) {
             checks = argv[++i];
         } else if (!strcmp(arg, "--arithmetic") && !arithmetic && i+1 < argc) {
@@ -249,13 +279,16 @@ int main(int argc, char **argv)
         }
     }
     if (!path || !budget || (machine.magnetic.writable && !output) ||
-        (has_selection && !checks) || aliases(checks,path) || aliases(checks,mount) ||
-        aliases(arithmetic,path) || aliases(arithmetic,mount) || aliases(arithmetic,checks) ||
-        aliases(arithmetic,drum) || aliases(arithmetic,output) ||
-        aliases(checks,drum) || aliases(checks,output) ||
-        aliases(drum,path) || aliases(drum,mount) || aliases(output,path) ||
-        aliases(output,mount) || aliases(output,drum))
+        (has_selection && !checks) || (elapsed && !summary) ||
+        cell > UINT32_MAX || line > UINT32_MAX ||
+        !ural1_set_timing(&machine, cell, start, line))
         goto usage;
+    /* Every output needs its own file. The two inputs may be the same. */
+    const char *files[] = {path, mount, drum, output, checks, arithmetic, transfers};
+    for (unsigned i = 2; i < sizeof files / sizeof *files; ++i)
+        for (unsigned j = 0; j < i; ++j)
+            if (aliases(files[i], files[j]))
+                goto usage;
     if (mount && !tape(&machine.magnetic, mount, true)) {
         fprintf(stderr, "%s: cannot load magnetic tape\n", mount);
         return 1;
@@ -292,6 +325,15 @@ int main(int argc, char **argv)
         perror(arithmetic);
         return 1;
     }
+    FILE *moves = transfers ? fopen(transfers, "w") : NULL;
+    if (transfers && !moves) {
+        if (log)
+            fclose(log);
+        if (detail)
+            fclose(detail);
+        perror(transfers);
+        return 1;
+    }
     struct counts n = {0};
     /* Stream even a large printer roll without storing it in memory. */
     if (summary)
@@ -303,6 +345,8 @@ int main(int argc, char **argv)
         ++n.tacts;
         n.instructions += event.done;
         n.magnetic_reads += event.done && device == URAL1_PLAY;
+        if (moves && event.done && device)
+            log_transfer(moves, &machine.transfer);
         if (!summary)
             report(&machine, event);
         if (event.output) {
@@ -325,7 +369,18 @@ int main(int argc, char **argv)
     }
     if (summary) {
         fputs("],", stdout);
-        state(stdout, &machine, &n, true);
+        state(stdout, &machine, &n, true, elapsed);
+    }
+    if (moves) {
+        bool ok = !ferror(moves);
+        if (fclose(moves) || !ok) {
+            perror(transfers);
+            if (log)
+                fclose(log);
+            if (detail)
+                fclose(detail);
+            return 1;
+        }
     }
     if (detail) {
         bool ok = !ferror(detail);
@@ -356,6 +411,7 @@ usage:
     fputs("usage: ural1-run image.mem|image.upt --max-tacts N [--stop-phi|--block-phi] "
           "[--keys MASK] [--magnetic PATH] [--magnetic-write --dump-magnetic PATH] "
           "[--resume-at OCTAL]... [--dump-drum PATH] [--summary] [--arithmetic PATH] "
-          "[--checkpoints PATH [--checkpoint-at OCTAL]...]\n", stderr);
+          "[--checkpoints PATH [--checkpoint-at OCTAL]...] [--cell-time NS] "
+          "[--tape-start NS] [--line-time NS] [--elapsed] [--transfers PATH]\n", stderr);
     return 2;
 }

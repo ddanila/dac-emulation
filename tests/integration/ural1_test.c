@@ -405,10 +405,12 @@ static void magnetic(void)
     assert(ural1_tact(&m).committed && m.pc == 013);
     assert(zones[0].halves[0] == 1 && zones[1].count == 4);
     assert(zones[1].halves[0] == 0123456 && zones[1].halves[3] == 0654321);
-    assert(!m.stop && !m.phi && m.s == SIGN-1);
+    /* The drum is empty after the two recorded words. */
+    assert(!m.stop && !m.phi && !m.s && !m.r);
     for (unsigned i = 0; i < 4; ++i)
         ural1_tact(&m);
-    assert(m.pc == 016 && !m.stop && !m.phi && m.s == SIGN-1);
+    /* S holds the last word read and R the empty cell after it. */
+    assert(m.pc == 016 && !m.stop && !m.phi && m.s == UINT64_C(0234567654321) && !m.r);
     for (unsigned i = 0; i < 4; ++i)
         assert(m.drum[020+i] == m.drum[(03776+i) & 03777]);
 
@@ -528,8 +530,192 @@ static void presses(void)
     assert(ural1_step(&m).done && !m.pc && m.command == 0010010);
 }
 
+#define MS UINT64_C(1000000)
+
+/* One group at 0100 with the tapes given. The first word is A. */
+#define A UINT64_C(0123456701234)
+static struct ural1_zone tapes[2];
+
+static void group(struct ural1 *m, unsigned device, bool full, unsigned first,
+                  uint32_t cell, uint64_t start)
+{
+    static const char punched[] = "82000200000\n80000000000\n80000400000\n"
+        "80000000000\n80000000000\n80123456000\n80777777000\n";
+    static const char magnetic[] = "zone 0004\n123456701234\n777777777777\n";
+    *m = (struct ural1){.punched = {.zones = &tapes[0], .capacity = 1},
+                        .magnetic = {.zones = &tapes[1], .capacity = 1, .writable = true}};
+    assert(ural1_parse_tape(&m->punched, punched, false));
+    assert(ural1_parse_tape(&m->magnetic, magnetic, true));
+    m->drum[0100] = 0310000 | full << 11 | first;
+    m->drum[0101] = device << 12 | 4;
+    m->drum[0102] = full << 11 | first;
+    ural1_fetch(m, 0100);
+    assert(ural1_set_timing(m, cell, start, URAL1_LINE_NS));
+}
+
+static void run(struct ural1 *m)
+{
+    assert(!ural1_tact(m).done && m->elapsed == 10*MS && !m->s && !m->r);
+    assert(!ural1_tact(m).done && !m->s && !m->r);
+    assert(ural1_tact(m).done && !m->stop && m->elapsed == m->transfer.done);
+}
+
+static void times(const struct ural1 *m, uint64_t sl, uint64_t end, uint64_t stop)
+{
+    assert(m->transfer.sl == sl && m->transfer.end == end);
+    assert(m->transfer.stop == stop && m->elapsed == stop + 10*MS);
+}
+
+/* One word is transferred. The tape starts at 10 ms with the number cell at
+   the heads, so the fifth cell begins at 10+4T. That is the SL of the word.
+   Pulse 512-n of a zone ends B1. For n=0 these ends are at 2.211, 4.112,
+   6.013 and 7.914 ms and the leading edges at 1.74275 and so on. For n=511
+   they are at 0.341658 ms and so on, each begun in the previous zone, at
+   1.746408 ms for the one that ends in zone 1. C4 comes at 0.320, 2.221, 4.122, 6.023 ms. */
+static void transfer_time(void)
+{
+    struct ural1 m;
+    /* D=62.3 ms. The first pulse is in zone 1, the fourth in zone 0. */
+    group(&m, 1, false, 0, URAL1_CELL_NS, 0);
+    run(&m);
+    times(&m, 62*MS, 72221000, 80*MS);
+    assert(m.punched_position == 70*MS && !m.magnetic_position);
+    assert(!m.drum[1] && m.drum[0] == 0123456);
+    /* Rows 2 and 3 of the next cell enter near 67.4 and 70.7 ms. The signal
+       of row 4 begins only at 73.375 ms. */
+    assert(m.s == 0123456000000 && m.r == UINT64_C(0666666000000));
+
+    /* n=511. The first leading edge at 61.746 ms is too early, so the
+       fourth pulse is in zone 1. Row 4 enters at 73.848 ms, before the end. */
+    group(&m, 1, false, 01776, URAL1_CELL_NS, 0);
+    run(&m);
+    times(&m, 62*MS, 74122000, 80*MS);
+    assert(m.s == 0123456000000 && m.r == UINT64_C(0777777000000));
+
+    /* Slowest tape. The fourth pulse ends at 77.914 ms, after the last C4. */
+    group(&m, 1, false, 0, URAL1_CELL_MAX_NS, 0);
+    run(&m);
+    times(&m, 67777776, 80320000, 90*MS);
+    assert(m.r == UINT64_C(0666666000000));
+
+    /* Fastest tape. The next SL at 69.090905 ms precedes the end. */
+    group(&m, 1, false, 0, URAL1_CELL_MIN_NS, 0);
+    run(&m);
+    times(&m, 57272724, 70320000, 80*MS);
+    assert(ural1_print(&m).value == UINT64_C(0777777000000) && !m.r);
+
+    /* Magnetic SL is 30 us later. The tenth row enters at 71.930 ms, the next
+       one too late. M3 still brings the lone first digit of the last group. */
+    group(&m, 2, true, 0, URAL1_CELL_NS, 0);
+    run(&m);
+    times(&m, 62030000, 72221000, 80*MS);
+    assert(m.drum[0] == 0123456 && m.drum[1] == 0701234);
+    assert(m.s == A && m.r == UINT64_C(0777777777700));
+
+    /* The number cell has begun to pass, so the tape goes round. A zone is
+       18 cells and two words. It travels 330 ms, which is 70 ms past one loop. */
+    group(&m, 2, true, 0, URAL1_CELL_NS, 1);
+    run(&m);
+    times(&m, 322029999, 332221000, 340*MS);
+    assert(m.transfer.origin == 1 && m.transfer.zone == 260*MS && m.transfer.loop == 260*MS);
+    assert(m.magnetic_position == 70000001 && m.punched_position == 1);
+}
+
+static void recording_time(void)
+{
+    /* Two more words are read. The last is at 0000, so n=0. */
+    struct ural1 m;
+    group(&m, 3, true, 03774, URAL1_CELL_NS, 0);
+    m.drum[03774] = 1;
+    m.drum[03776] = 0523456, m.drum[03777] = 0701234;
+    m.drum[0] = 0765432, m.drum[1] = 0123456;
+    run(&m);
+    times(&m, 62030000, 72221000, 80*MS);
+    assert(ural1_print(&m).value == UINT64_C(0523456701234) && m.extra == 077);
+    assert(m.r == UINT64_C(0765432123456) && tapes[1].count == 2 && tapes[1].cells == 2);
+
+    /* Fastest tape, last word at n=511. Its first pulse is in zone 1 and ends
+       at 62.242658 ms. Zone 0 follows at 70.341658 ms, after the SL of
+       69.120905 ms took the other three groups. The end is at 72.221 ms. */
+    group(&m, 3, true, 01772, URAL1_CELL_MIN_NS, 0);
+    m.drum[01776] = m.drum[01777] = 0777777;
+    m.drum[02001] = 0777777; /* one word further, never read */
+    run(&m);
+    times(&m, 57302724, 72221000, 80*MS);
+    assert(m.s == UINT64_C(0000777777777) && m.r == UINT64_C(0777000000000));
+
+    /* Here the extra SL at 70.430 ms and the end of zone 0 at 70.341658 ms
+       share the C120 pulse that begins at 70.518 ms. The SL acts first. */
+    group(&m, 3, true, 01772, 12080000, 0);
+    m.drum[01776] = m.drum[01777] = 0777777;
+    run(&m);
+    times(&m, 58350000, 72221000, 80*MS);
+    assert(m.s == UINT64_C(0000777777777) && m.r == UINT64_C(0777000000000));
+
+    /* The same with halves. The last one is odd and uses zones 2 and 3. */
+    group(&m, 3, false, 01775, URAL1_CELL_MIN_NS, 0);
+    m.drum[01776] = 0111111, m.drum[01777] = 0777777;
+    run(&m);
+    times(&m, 57302724, 72221000, 80*MS);
+    assert(ural1_print(&m).value == UINT64_C(0777777000000) && !m.r && tapes[1].count == 1);
+}
+
+static void clock_time(void)
+{
+    /* Four tacts of 07, then a skip with its idle tact. */
+    struct ural1 m = {.drum = {0070010, 0230001, 0370000, 0370000, [010] = 0200000}, .keys = 1};
+    ural1_fetch(&m, 0);
+    for (unsigned i = 1; i <= 7; ++i) {
+        ural1_tact(&m);
+        assert(m.elapsed == i * 10*MS);
+    }
+    assert(m.stop == URAL1_HALT);
+    ural1_tact(&m);
+    assert(m.elapsed == 70*MS);
+    ural1_reset(&m);
+    assert(m.elapsed == 70*MS);
+
+    /* The second and third line wait. A line takes whole tacts. */
+    static const struct { uint32_t line; uint64_t second, third; } cases[] = {
+        {URAL1_LINE_NS, 610, 1210}, {URAL1_PUNCH_LINE_NS, 410, 810},
+        {15000001, 30, 50}, {10000000, 20, 30}, {1, 20, 30}
+    };
+    for (unsigned i = 0; i < sizeof cases / sizeof *cases; ++i) {
+        m = (struct ural1){.drum = {0320000, 0340000, 0320000}, .s = 5, .r = 6};
+        assert(ural1_set_timing(&m, URAL1_CELL_NS, 0, cases[i].line));
+        ural1_fetch(&m, 0);
+        ural1_tact(&m);
+        assert(m.elapsed == 10*MS);
+        assert(ural1_tact(&m).output == URAL1_FEED && m.elapsed == cases[i].second * MS);
+        assert(ural1_tact(&m).output == URAL1_PRINT && m.elapsed == cases[i].third * MS);
+        assert(m.s == 5 && m.r == 6);
+    }
+}
+
+static void settings(void)
+{
+    struct ural1 m = {0};
+    ural1_reset(&m);
+    assert(m.cell_time == 13000000 && m.line_time == 600000000 && !m.magnetic_position);
+    assert(!ural1_set_timing(&m, 11818180, 7, 1));
+    assert(!ural1_set_timing(&m, 14444445, 7, 1));
+    assert(!ural1_set_timing(&m, 13000000, 7, 0));
+    assert(m.cell_time == 13000000 && m.line_time == 600000000 && !m.start_position);
+    assert(ural1_set_timing(&m, 11818181, 7, 1) && ural1_set_timing(&m, 14444444, 8, 2));
+    ural1_reset(&m);
+    assert(m.cell_time == 14444444 && m.line_time == 2);
+    assert(m.punched_position == 8 && m.magnetic_position == 8);
+    group(&m, 2, true, 0, URAL1_CELL_NS, 0);
+    ural1_tact(&m);
+    assert(!ural1_set_timing(&m, 13000000, 0, 1));
+}
+
 int main(void)
 {
+    transfer_time();
+    recording_time();
+    clock_time();
+    settings();
     retry();
     skips();
     modification();

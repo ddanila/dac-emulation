@@ -25,6 +25,9 @@ for(const path of process.argv.slice(2)){
     for (const [a,v] of row.writes) drum[a]=v;
   }
   assert.equal(rows.at(-1).stop,"halt");
+  const summary=JSON.parse(execFileSync("build/ural1-run",[path,"--max-tacts","5000","--summary","--elapsed"],{encoding:"utf8"}));
+  assert.equal(new Float64Array(u.memory.buffer,u.ural_action(0,0),43)[42],summary.elapsed);
+  assert.equal(u.ural_timing(1,0,1),0);
   assert.deepEqual(new Uint32Array(u.memory.buffer,u.ural_drum(),2048),drum);
   console.log(path,rows.length,"native and WASM tacts agree");
 }

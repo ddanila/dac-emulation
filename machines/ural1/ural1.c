@@ -228,6 +228,117 @@ static bool disturbed(unsigned stored, unsigned fetched)
     return (d >= 0 && d <= 27) || d <= -491;
 }
 
+/* Real time. The rules cite the technical description, volumes II (T) and
+   III (B), and Yushchenko (Y). Divisions round down. */
+#define TACT ((uint64_t)URAL1_TACT_NS)
+
+/* T14, B55. Time of a drum pulse, numbered from 1 through 2048 a turn. */
+static uint64_t pulse_time(uint64_t pulse)
+{
+    uint64_t zone = (pulse - 1) / 512;
+    return zone / 4 * TACT + 338000 + zone % 4 * 1901000 +
+           ((pulse - 1) % 512 + 1) * 1873000 / 512;
+}
+
+/* B226-227, B241-242. The first of the four pulses B1 (Cyrillic) of a drum
+   access, given as the number of the drum pulse at its trailing edge. It
+   begins at or after the given time. One comes in each zone and lasts 128
+   pulses by count. The time must lie after the first turn. */
+static uint64_t drum_access(uint64_t from, unsigned address)
+{
+    uint64_t pulse = from / TACT * 2048 + 512 - ((address & 01777) >> 1);
+    for (unsigned i = 0; i < 5 && pulse_time(pulse - 128) < from; ++i)
+        pulse += 512;
+    return pulse;
+}
+
+/* B370, B420. The first C4 pulse after a drum access steps the address. */
+static uint64_t address_step(uint64_t after)
+{
+    uint64_t phase = after % TACT;
+    unsigned zone = phase < 320000 ? 0 : (phase - 320000) / 1901000 + 1;
+    return after - phase + (zone < 4 ? 320000 + zone * UINT64_C(1901000) : TACT + 320000);
+}
+
+/* Trailing edge of the first C120 pulse with a later leading edge. */
+static uint64_t c120_end(uint64_t after)
+{
+    uint64_t phase = after % TACT, lead;
+    if (phase < 28000)
+        lead = 28000;
+    else if (phase < 178000)
+        lead = 178000;
+    else if (phase < 328000)
+        lead = 328000;
+    else
+        lead = 328000 + ((phase - 328000) / 190000 + 1) * 190000;
+    if (lead > 9828000)
+        lead = TACT + 28000;
+    return after - phase + lead + 120000;
+}
+
+/* B264-269, B379, B518 fig. 10.6. The part of a word that four punched rows
+   bring to R before the end. */
+static uint64_t punched_rows(uint64_t word, bool full, uint64_t cell, uint64_t t, uint64_t end)
+{
+    static const uint64_t bits[2][4] = {
+        {0, UINT64_C(0444444000000), UINT64_C(0222222000000), UINT64_C(0111111000000)},
+        {UINT64_C(0x444444444), UINT64_C(0xa22222222),
+         UINT64_C(0x111111111), UINT64_C(0x088888888)}
+    };
+    uint64_t r = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        uint64_t signal_end = cell + t / 8 + i * t / 4 + 200000;
+        /* Here the trailing edge of C120 must be later, not the leading one. */
+        if (c120_end(signal_end - 120000) + 170000 < end)
+            r |= word & bits[full][i];
+    }
+    return r;
+}
+
+/* B285-291. The same for twelve magnetic rows. M3 moves each three rows to R
+   until the tape stops, but no row enters after the end. */
+static uint64_t magnetic_rows(uint64_t word, uint64_t cell, uint64_t t,
+                              uint64_t end, uint64_t stop)
+{
+    uint64_t r = 0;
+    for (unsigned i = 0; i < 12; ++i) {
+        uint64_t m3 = cell + (i / 3 * 3 + 2) * t / 12 + 500000;
+        if (cell + i * t / 12 + 180000 < end && m3 < stop)
+            r |= word & (UINT64_C(0700000000000) >> 3 * i);
+    }
+    return r;
+}
+
+static void default_timing(struct ural1 *m)
+{
+    if (!m->cell_time)
+        m->cell_time = URAL1_CELL_NS;
+    if (!m->line_time)
+        m->line_time = URAL1_LINE_NS;
+}
+
+bool ural1_set_timing(struct ural1 *m, uint32_t cell, uint64_t start, uint32_t line)
+{
+    if (cell < URAL1_CELL_MIN_NS || cell > URAL1_CELL_MAX_NS || !line || m->device)
+        return false;
+    m->cell_time = cell;
+    m->line_time = line;
+    m->start_position = m->punched_position = m->magnetic_position = start;
+    return true;
+}
+
+/* B328-329. Whole tacts pass until the previous line is finished. The tact
+   of the command itself is already in the elapsed time. */
+static void start_line(struct ural1 *m)
+{
+    uint64_t now = m->elapsed - TACT;
+    if (m->printer_ready > now)
+        now += (m->printer_ready - now + TACT - 1) / TACT * TACT;
+    m->printer_ready = now + m->line_time;
+    m->elapsed = now + TACT;
+}
+
 /* Last tact of an instruction. Base is what the command register already
    holds when the fetched command is added to it. */
 static void complete(struct ural1 *m, struct ural1_event *e, unsigned pc, uint32_t base)
@@ -279,7 +390,7 @@ static struct ural1_zone *new_zone(struct ural1_media *media, unsigned number)
         return 0;
     struct ural1_zone *z = &media->zones[media->count++];
     z->number = number;
-    z->count = 0;
+    z->count = z->cells = 0;
     return z;
 }
 
@@ -303,6 +414,11 @@ static unsigned octal_tracks(uint64_t row)
     for (unsigned i = 0; i < 6; ++i)
         half |= ((row >> (12 + 4*i)) & 7) << (3*i);
     return half;
+}
+
+static uint64_t decimal_tracks(uint64_t row)
+{
+    return ((row >> 1) & MAG) | (row & BIT(38) ? SIGN : 0);
 }
 
 bool ural1_parse_tape(struct ural1_media *media, const char *text, bool magnetic)
@@ -337,6 +453,7 @@ bool ural1_parse_tape(struct ural1_media *media, const char *text, bool magnetic
                 if (n == 12)
                     z->halves[z->count++] = v >> 18;
                 z->halves[z->count++] = v & 0777777;
+                ++z->cells;
             }
         } else {
             if (n != 11 || p[0] != '8' || !digits(p+1, 10, 4, &v))
@@ -361,6 +478,7 @@ bool ural1_parse_tape(struct ural1_media *media, const char *text, bool magnetic
                 if (!z || z->count == 2068)
                     return false;
                 z->rows[z->count++] = v;
+                ++z->cells;
             }
         }
     }
@@ -401,8 +519,162 @@ void ural1_initial_start(struct ural1 *m)
     select_zone(m, 0010002);
 }
 
-/* M139–142. One logical search and one data item per following tact.
-   No motor or drum timing is implied. */
+/* B261, B357, B372. A zone is a number cell, two blanks, data and 15 blanks. */
+static uint64_t zone_length(const struct ural1 *m, const struct ural1_zone *z, bool punch)
+{
+    unsigned held = punch ? z->count : (z->count + 1) / 2;
+    return (uint64_t)(18 + (held > z->cells ? held : z->cells)) * m->cell_time;
+}
+
+/* Travel to a zone past all zones with lower numbers. */
+static uint64_t zone_start(const struct ural1 *m, const struct ural1_media *media,
+                           bool punch, unsigned number)
+{
+    uint64_t sum = 0;
+    for (unsigned i = 0; i < media->count; ++i)
+        if (media->zones[i].number < number)
+            sum += zone_length(m, &media->zones[i], punch);
+    return sum;
+}
+
+static uint64_t tape_loop(const struct ural1 *m, const struct ural1_media *media, bool punch)
+{
+    return zone_start(m, media, punch, 010000);
+}
+
+/* The number of the zone at the position, which becomes an offset in it.
+   A blank tape gives 010000 and keeps the position. */
+static unsigned leave_zone(const struct ural1 *m, const struct ural1_media *media,
+                           bool punch, uint64_t *position)
+{
+    uint64_t loop = tape_loop(m, media, punch);
+    if (loop)
+        *position %= loop;
+    for (unsigned i = 0; i < media->count; ++i) {
+        const struct ural1_zone *z = &media->zones[i];
+        uint64_t start = zone_start(m, media, punch, z->number);
+        if (*position >= start && *position - start < zone_length(m, z, punch)) {
+            *position -= start;
+            return z->number;
+        }
+    }
+    return 010000;
+}
+
+/* A word of the zone, counted from 0, as it stands complete in R. */
+static uint64_t tape_word(const struct ural1_zone *z, bool punch, bool full, unsigned i)
+{
+    if (punch) {
+        if (i >= z->count)
+            return 0;
+        return full ? decimal_tracks(z->rows[i]) : (uint64_t)octal_tracks(z->rows[i]) << 18;
+    }
+    unsigned half = full ? 2 * i : i;
+    uint64_t word = half < z->count ? (uint64_t)z->halves[half] << 18 : 0;
+    return full && half + 1 < z->count ? word | z->halves[half+1] : word;
+}
+
+/* The same for a drum word. A full address is even here. */
+static uint64_t drum_word(const struct ural1 *m, bool full, unsigned address)
+{
+    uint64_t word = (uint64_t)m->drum[address & 03777] << 18;
+    return full ? word | m->drum[(address + 1) & 03777] : word;
+}
+
+/* B371. Each drum zone gives R nine bits of a recorded word, zone 0 the
+   highest. A half word lies in two zones and takes the upper places. */
+static uint64_t recorded_group(uint64_t word, bool full, unsigned address, unsigned zone)
+{
+    if (!full) {
+        if (zone / 2 != (address & 1))
+            return 0;
+        zone %= 2;
+    }
+    return word & (UINT64_C(0777000000000) >> 9 * zone);
+}
+
+/* B370-371. S is what R collected between the last two SL, R what came after.
+   On the same C120 pulse the SL acts first and the group enters the clear R.
+   A slow drum access can bring groups of a word after the next SL. Groups of
+   words before the last recorded one are too old to matter. */
+static void recorded_registers(struct ural1_transfer *t, bool late)
+{
+    uint64_t act = c120_end(t->sl + late * t->cell);
+    uint64_t previous = c120_end(t->sl + late * t->cell - t->cell);
+    t->s = t->r = 0;
+    for (unsigned k = 0; k < 3; ++k) {
+        unsigned address = t->last + (k << t->full);
+        uint64_t pulse = drum_access(t->sl - (2 - k) * t->cell + 300000, address);
+        for (unsigned i = 0; i < 4; ++i, pulse += 512) {
+            uint64_t entry = c120_end(pulse_time(pulse));
+            uint64_t group = recorded_group(t->words[k], t->full, address,
+                                            (pulse - 1) / 512 % 4);
+            if (entry >= act)
+                t->r |= group;
+            else if (entry >= previous)
+                t->s |= group;
+        }
+    }
+}
+
+/* S and R after the end signal. With a late end one more SL has come.
+   first is the start of the cell after the last word. */
+static void final_registers(struct ural1 *m, uint64_t first, bool late)
+{
+    struct ural1_transfer *t = &m->transfer;
+    uint64_t cell = first + late * t->cell;
+    if (t->kind == URAL1_RECORD) {
+        recorded_registers(t, late);
+    } else {
+        t->s = t->words[late];
+        t->r = t->kind == URAL1_PUNCH
+            ? punched_rows(t->words[1+late], t->full, cell, t->cell, t->end)
+            : magnetic_rows(t->words[1+late], cell, t->cell, t->end, t->stop);
+    }
+    /* The rules do not mention omega. It stays. */
+    uint64_t a = encoded(t->s);
+    m->s = a >> 6;
+    m->extra = a & 077;
+    m->r = t->r;
+}
+
+/* B370-380. Replace the tacts counted for a finished group by its real time.
+   The position is an offset in the zone with the given number. */
+static void time_transfer(struct ural1 *m, const struct ural1_media *media,
+                          const struct ural1_zone *z, unsigned within, uint64_t *position)
+{
+    struct ural1_transfer *t = &m->transfer;
+    bool punch = m->device == URAL1_PUNCH, record = m->device == URAL1_RECORD;
+    t->kind = m->device;
+    t->full = m->start & 04000;
+    t->count = m->length >> t->full;
+    /* The displayed end of a recording is four ahead. */
+    t->last = (m->command & 04000) | ((m->command - (record ? 4 : 0)) & 03777);
+    t->cell = m->cell_time;
+    t->loop = tape_loop(m, media, punch);
+    if (within < 010000)
+        *position += zone_start(m, media, punch, within);
+    t->origin = *position % t->loop;
+    t->zone = zone_start(m, media, punch, z->number);
+    if (t->zone < t->origin)
+        t->zone += t->loop;
+    uint64_t first = m->tape_started + t->zone - t->origin + (t->count + 3) * t->cell;
+    t->sl = first + (punch ? 0 : 30000);
+    /* A recording reads two more words (B370). */
+    uint64_t pulse = drum_access(t->sl + 300000, t->last + (record ? 2 << t->full : 0));
+    t->end = address_step(pulse_time(pulse + 3 * 512));
+    t->stop = (t->end / TACT + 1) * TACT;
+    t->done = t->stop + TACT;
+    for (unsigned i = 0; i < 4; ++i)
+        t->words[i] = record ? drum_word(m, t->full, t->last + (i << t->full))
+                             : tape_word(z, punch, t->full, t->count - 1 + i);
+    final_registers(m, first, t->sl + t->cell < t->end);
+    *position = (t->origin + t->stop - m->tape_started) % t->loop;
+    m->elapsed = t->done;
+}
+
+/* M139–142. One logical search and one data item per following tact. The
+   last tact sets the real time and registers. */
 static bool group_tact(struct ural1 *m, struct ural1_event *e)
 {
     bool punch = m->device == URAL1_PUNCH;
@@ -454,6 +726,13 @@ static bool group_tact(struct ural1 *m, struct ural1_event *e)
         if (record)
             m->command = (m->command & 04000) | ((end + 4) & 03777);
         m->seeking = false;
+        /* The tape starts at the end of the first tact. Initial input has no
+           tact of 31, so its search is the first. */
+        m->tape_started = m->elapsed - TACT;
+        if (m->initial) {
+            m->transfer.start = m->tape_started;
+            m->tape_started = m->elapsed;
+        }
         return false;
     }
 
@@ -469,7 +748,7 @@ static bool group_tact(struct ural1 *m, struct ural1_event *e)
             if (width == 1) {
                 m->drum[a] = octal_tracks(row);
             } else {
-                uint64_t packed = ((row >> 1) & MAG) | (row & BIT(38) ? SIGN : 0);
+                uint64_t packed = decimal_tracks(row);
                 m->drum[a] = packed >> 18;
                 m->drum[a+1] = packed & 0777777;
             }
@@ -481,6 +760,8 @@ static bool group_tact(struct ural1 *m, struct ural1_event *e)
     m->progress += width;
     if (m->progress < m->length)
         return false;
+    uint64_t *position = punch ? &m->punched_position : &m->magnetic_position;
+    unsigned within = leave_zone(m, media, punch, position);
     if (record) {
         if (!z)
             z = new_zone(media, m->zone);
@@ -493,6 +774,11 @@ static bool group_tact(struct ural1 *m, struct ural1_event *e)
         z->count = m->length;
         e->committed = true;
     }
+    /* A half word takes a whole cell (B242, B373). */
+    unsigned words = punch ? z->count : (z->count + width - 1) / width;
+    if (z->cells < words)
+        z->cells = words;
+    time_transfer(m, media, z, within, position);
     /* M142–143: suppress the erroneous extra 01 after a full transfer. */
     m->device = URAL1_IDLE;
     return true;
@@ -510,6 +796,8 @@ struct ural1_event ural1_tact_trace(struct ural1 *m, struct ural1_arithmetic *tr
         trace->op = 0;
     if (m->stop)
         return event;
+    default_timing(m);
+    m->elapsed += TACT;
     if (m->idle) {
         event.idle = m->idle;
         m->idle = URAL1_NO_IDLE;
@@ -657,6 +945,7 @@ struct ural1_event ural1_tact_trace(struct ural1 *m, struct ural1_arithmetic *tr
         return event;
     case 031:
         m->start = m->command & 07777;
+        m->transfer.start = m->elapsed - TACT;
         fetch(m, next, 0);
         /* Z19–20, M141: keep the selector in the command register
            during search, with the counter already at the endpoint line. */
@@ -664,11 +953,13 @@ struct ural1_event ural1_tact_trace(struct ural1 *m, struct ural1_arithmetic *tr
         select_zone(m, m->command);
         return event;
     case 032:
+        start_line(m);
         event = ural1_print(m);
         if (!m->count_groups)
             ++m->print_count;
         break;
     case 034:
+        start_line(m);
         event.output = URAL1_FEED;
         if (m->count_groups)
             ++m->print_count;
@@ -707,6 +998,7 @@ void ural1_reset(struct ural1 *m)
     m->device = URAL1_IDLE;
     m->zone = m->progress = m->length = 0;
     m->stop = URAL1_PAUSED;
+    default_timing(m);
 }
 
 void ural1_clear_phi(struct ural1 *m)

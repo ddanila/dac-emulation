@@ -34,6 +34,7 @@ API int ural_mount(unsigned kind, unsigned bytes) {
     struct ural1_media *drive = kind ? &m.magnetic : &m.punched;
     spare = drive->zones;
     *drive = next;
+    *(kind ? &m.magnetic_position : &m.punched_position) = m.start_position;
     if (kind) changes = 0;
     return 1;
 }
@@ -47,6 +48,14 @@ API uint32_t *ural_zone(unsigned i) {
     export_zone[1]=z->count;
     memcpy(export_zone+2,z->halves,z->count*sizeof(uint32_t));
     return export_zone;
+}
+
+/* ns per tape cell, position of both tapes and ns per printed line. Fails on
+   a bad value or during a transfer. */
+API int ural_timing(double cell, double start, double line) {
+    if (!(cell >= 0 && cell <= UINT32_MAX && line >= 0 && line <= UINT32_MAX &&
+          start >= 0 && start <= 9007199254740991.0)) return 0;
+    return ural1_set_timing(&m,(uint32_t)cell,(uint64_t)start,(uint32_t)line);
 }
 
 API void ural_switch(unsigned key, unsigned value) {
@@ -94,7 +103,7 @@ API double *ural_action(unsigned action, double value) {
         event.address,event.instruction,event.result,event.accumulator,event.decimal,
         event.perforate,event.writes,event.first,m.origin,m.original,m.seeking,
         m.hold_command,m.repeat,m.drum_block,m.magnetic_block,m.split,m.print_mode,m.response,
-        event.idle,m.idle};
+        event.idle,m.idle,m.elapsed};
     _Static_assert(sizeof values <= sizeof state, "snapshot capacity");
     memcpy(state,values,sizeof values);
     return state;

@@ -20,6 +20,7 @@ struct ural1_zone {
         uint32_t halves[2048]; /* magnetic */
         uint64_t rows[2068];   /* punched intervals, including possible gap */
     };
+    unsigned cells; /* data cells reserved on the tape, never shrinks */
 };
 
 struct ural1_media {
@@ -52,6 +53,22 @@ struct ural1_arithmetic {
     };
 };
 
+/* All times are ns of elapsed time, all positions ns of tape travel. */
+enum {
+    URAL1_TACT_NS = 10000000,
+    URAL1_CELL_MIN_NS = 11818181, URAL1_CELL_NS = 13000000, URAL1_CELL_MAX_NS = 14444444,
+    URAL1_LINE_NS = 600000000, URAL1_PUNCH_LINE_NS = 400000000
+};
+
+/* The last finished group transfer. Valid once its last tact is done. */
+struct ural1_transfer {
+    enum ural1_device kind;
+    bool full;
+    unsigned count, last;  /* words, 12-bit address in the third line */
+    uint64_t cell, start, origin, zone, loop, sl, end, stop, done;
+    uint64_t words[4], s, r;
+};
+
 struct ural1 {
     uint32_t drum[2048], command;
     unsigned pc, f, keys, decoder;
@@ -78,12 +95,25 @@ struct ural1 {
     bool initial, seeking;
     unsigned start, origin, original;
     uint32_t recording[2048];
+
+    /* Real time. Use ural1_set_timing for the three settings. */
+    uint64_t elapsed;                             /* since power-on */
+    uint64_t punched_position, magnetic_position; /* reduced at a transfer */
+    uint64_t start_position;
+    uint32_t cell_time, line_time;                /* zero until the first tact or reset */
+    uint64_t printer_ready, tape_started;
+    struct ural1_transfer transfer;
 };
 
 /* Zero-initialize, load 18-bit halves into drum, set switches and fetch. */
 void ural1_fetch(struct ural1 *m, unsigned entry);
 struct ural1_event ural1_tact(struct ural1 *m);
 struct ural1_event ural1_tact_trace(struct ural1 *m, struct ural1_arithmetic *trace);
+
+/* Set ns per tape cell, the position of both tapes and ns per printed line.
+   Returns false and changes nothing for a cell time out of range, a zero
+   line time or an unfinished transfer. */
+bool ural1_set_timing(struct ural1 *m, uint32_t cell, uint64_t start, uint32_t line);
 
 /* Supply unused zone storage. Mount only after a successful parse. */
 bool ural1_parse_tape(struct ural1_media *media, const char *text, bool magnetic);
