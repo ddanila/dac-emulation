@@ -532,7 +532,8 @@ static void presses(void)
 
 #define MS UINT64_C(1000000)
 
-/* One group at 0100 with the tapes given. The first word is A. */
+/* One group at 0100 with the tapes given. The first word is A. The start is
+   counted from the number cell, 8 cells into the zone. No lag or coast. */
 #define A UINT64_C(0123456701234)
 static struct ural1_zone tapes[2];
 
@@ -550,7 +551,8 @@ static void group(struct ural1 *m, unsigned device, bool full, unsigned first,
     m->drum[0101] = device << 12 | 4;
     m->drum[0102] = full << 11 | first;
     ural1_fetch(m, 0100);
-    assert(ural1_set_timing(m, cell, start, URAL1_LINE_NS));
+    assert(ural1_set_timing(m, cell, 8*(uint64_t)cell + start, URAL1_LINE_NS));
+    assert(ural1_set_tape_motion(m, false, 0, 0) && ural1_set_tape_motion(m, true, 0, 0));
 }
 
 static void run(struct ural1 *m)
@@ -579,7 +581,7 @@ static void transfer_time(void)
     group(&m, 1, false, 0, URAL1_CELL_NS, 0);
     run(&m);
     times(&m, 62*MS, 72221000, 80*MS);
-    assert(m.punched_position == 70*MS && !m.magnetic_position);
+    assert(m.punched_position == (104+70)*MS && m.magnetic_position == 104*MS);
     assert(!m.drum[1] && m.drum[0] == 0123456);
     /* Rows 2 and 3 of the next cell enter near 67.4 and 70.7 ms. The signal
        of row 4 begins only at 73.375 ms. */
@@ -617,8 +619,52 @@ static void transfer_time(void)
     group(&m, 2, true, 0, URAL1_CELL_NS, 1);
     run(&m);
     times(&m, 322029999, 332221000, 340*MS);
-    assert(m.transfer.origin == 1 && m.transfer.zone == 260*MS && m.transfer.loop == 260*MS);
-    assert(m.magnetic_position == 70000001 && m.punched_position == 1);
+    assert(m.transfer.origin == 104*MS + 1 && m.transfer.zone == (104+260)*MS && m.transfer.loop == 260*MS);
+    assert(m.magnetic_position == 174000001 && m.punched_position == 104*MS + 1);
+}
+
+/* The defaults of a machine that is never set, from position 0. */
+static void tape_motion(void)
+{
+    /* SL is at 10+50+104+52 ms for 50 ms of lag and 8 cells to the number.
+       D=216.3 ms, so the four pulses are in zones 3, 0, 1 and 2. */
+    struct ural1 m, fresh = {0};
+    group(&m, 1, false, 0, URAL1_CELL_NS, 0);
+    m.punched_position = m.magnetic_position = 0;
+    m.motion_set = false;
+    fresh = m;
+    run(&m);
+    times(&m, 216*MS, 226023000, 230*MS);
+    assert(m.s == 0123456000000 && m.r == UINT64_C(0666666000000));
+    /* 170 ms of travel and two cells of coast. The number is 168 ms away
+       round the loop of 260 ms. The lag comes again: 240+10+50+168+52 ms. */
+    assert(m.punched_position == 196*MS && !m.magnetic_position);
+    m.s = m.r = 0;
+    ural1_fetch(&m, 0100);
+    for (unsigned i = 0; i < 3; ++i)
+        ural1_tact(&m);
+    times(&m, 520*MS, 530320000, 540*MS);
+
+    /* 25 ms of lag on magnetic tape: 10+25+104+52.03 ms. */
+    m = fresh;
+    m.drum[0101] = 2 << 12 | 4;
+    run(&m);
+    times(&m, 191030000, 200320000, 210*MS);
+    assert(m.magnetic_position == (175+26)*MS && !m.punched_position);
+
+    /* Zero is a setting, also for one tape alone. */
+    m = fresh;
+    assert(ural1_set_tape_motion(&m, false, 0, 0));
+    run(&m);
+    assert(m.transfer.sl == 166*MS && m.lag[1] == 25*MS && m.coast[1] == 2);
+    assert(m.punched_position == m.transfer.stop - 10*MS);
+    ural1_reset(&m);
+    assert(!m.lag[0] && !m.coast[0]);
+
+    assert(!ural1_set_tape_motion(&m, false, 1000000001, 0));
+    assert(!ural1_set_tape_motion(&m, true, 0, 16));
+    assert(!m.lag[0] && m.lag[1] == 25*MS && m.coast[1] == 2);
+    assert(ural1_set_tape_motion(&m, true, 1000000000, 15) && !m.lag[0]);
 }
 
 static void recording_time(void)
@@ -707,12 +753,13 @@ static void settings(void)
     assert(m.punched_position == 8 && m.magnetic_position == 8);
     group(&m, 2, true, 0, URAL1_CELL_NS, 0);
     ural1_tact(&m);
-    assert(!ural1_set_timing(&m, 13000000, 0, 1));
+    assert(!ural1_set_timing(&m, 13000000, 0, 1) && !ural1_set_tape_motion(&m, true, 0, 0));
 }
 
 int main(void)
 {
     transfer_time();
+    tape_motion();
     recording_time();
     clock_time();
     settings();

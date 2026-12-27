@@ -57,7 +57,10 @@ struct ural1_arithmetic {
 enum {
     URAL1_TACT_NS = 10000000,
     URAL1_CELL_MIN_NS = 11818181, URAL1_CELL_NS = 13000000, URAL1_CELL_MAX_NS = 14444444,
-    URAL1_LINE_NS = 600000000, URAL1_PUNCH_LINE_NS = 400000000
+    URAL1_LINE_NS = 600000000, URAL1_PUNCH_LINE_NS = 400000000,
+    URAL1_PUNCHED_LAG_NS = 50000000, URAL1_MAGNETIC_LAG_NS = 25000000,
+    URAL1_LAG_MAX_NS = 1000000000,
+    URAL1_COAST_CELLS = 2, URAL1_COAST_MAX_CELLS = 15
 };
 
 /* The last finished group transfer. Valid once its last tact is done. */
@@ -67,6 +70,8 @@ struct ural1_transfer {
     unsigned count, last;  /* words, 12-bit address in the third line */
     uint64_t cell, start, origin, zone, loop, sl, end, stop, done;
     uint64_t words[4], s, r;
+    uint64_t lag;
+    unsigned coast;
 };
 
 struct ural1 {
@@ -103,6 +108,11 @@ struct ural1 {
     uint32_t cell_time, line_time;                /* zero until the first tact or reset */
     uint64_t printer_ready, tape_started;
     struct ural1_transfer transfer;
+
+    /* Start lag in ns and coast in cells, punched tape first. Zero is a real
+       value. Use ural1_set_tape_motion. */
+    bool motion_set; /* false until the defaults or a setting are in place */
+    uint32_t lag[2], coast[2];
 };
 
 /* Zero-initialize, load 18-bit halves into drum, set switches and fetch. */
@@ -114,6 +124,10 @@ struct ural1_event ural1_tact_trace(struct ural1 *m, struct ural1_arithmetic *tr
    Returns false and changes nothing for a cell time out of range, a zero
    line time or an unfinished transfer. */
 bool ural1_set_timing(struct ural1 *m, uint32_t cell, uint64_t start, uint32_t line);
+
+/* Set the start lag in ns and the coast in whole cells of one tape. Returns
+   false and changes nothing for a value out of range or during a transfer. */
+bool ural1_set_tape_motion(struct ural1 *m, bool magnetic, uint32_t lag, uint32_t coast);
 
 /* Supply unused zone storage. Mount only after a successful parse. */
 bool ural1_parse_tape(struct ural1_media *media, const char *text, bool magnetic);

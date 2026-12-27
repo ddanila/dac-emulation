@@ -64,17 +64,17 @@ class Tape:
             self.position = self.layout().index(place)*T + rest
 
 
-def transfer(kind, tape, zone, full, first, count, T, start, drum):
+def transfer(kind, tape, zone, full, first, count, T, lag, coast, start, drum):
     width = 1 + full
     last = (first + (count-1)*width) % 2048
     began = start + TURN
-    layout = tape.layout()
+    layout = tape.layout()  # cell 8 of a zone holds its number
     loop = len(layout)*T
     origin = tape.position % loop
-    where = layout.index((zone, 0))*T
+    where = layout.index((zone, 8))*T
     if where < origin:
         where += loop
-    base = began + where - origin
+    base = began + lag + where - origin
     delay = 0 if kind == "punch" else 30_000
     SL = {j: base + (1+j)*T + delay for j in range(1, count + 6)}
     final = (last + 2*width) % 2048 if kind == "record" else last
@@ -135,8 +135,9 @@ def transfer(kind, tape, zone, full, first, count, T, start, drum):
             s, r = r, 0
         else:
             r |= value
-    tape.position = (origin + stop - began) % loop
+    tape.position = (origin + stop - began - lag + coast*T) % loop
     fields = dict(kind=kind, full=full, count=count, last=f"{last | full << 11:04o}", cell=T,
+                  lag=lag, coast=coast,
                   start=start, origin=origin, zone=where, loop=loop, sl=SL[count+2],
                   end=end, stop=stop, done=stop + TURN,
                   words=",".join(f"{word(count-1+i):012o}" for i in range(4)),
@@ -160,6 +161,12 @@ def case(rng, tmp, seen):
     T = rng.choice([11_818_181, 13_000_000, 14_444_444, rng.randint(11_818_181, 14_444_444)])
     start = rng.choice([0, 1, 18*T, rng.randrange(10**9), rng.randrange(10**12)])
     line = rng.choice([400_000_000, 600_000_000, rng.randint(1, 50_000_000)])
+    motion, options = {"punch": (50_000_000, 2), "magnetic": (25_000_000, 2)}, []
+    if rng.randrange(4):
+        lags = [rng.choice([0, 10**9, rng.randrange(10**8)]) for _ in range(2)]
+        coasts = [rng.choice([0, 15, rng.randrange(16)]) for _ in range(2)]
+        motion = dict(zip(motion, zip(lags, coasts)))
+        options = ["--tape-lag", "%d,%d" % tuple(lags), "--tape-coast", "%d,%d" % tuple(coasts)]
     punched, magnetic = Tape(start), Tape(start)
     drum = [0]*2048
     deck, groups, code, held = {}, [], [], {}
@@ -214,7 +221,7 @@ def case(rng, tmp, seen):
         "build/ural1-run", tmp/"a.upt", "--max-tacts", "1000", "--magnetic", tmp/"a.umt",
         "--magnetic-write", "--dump-magnetic", tmp/"out.umt", "--summary", "--elapsed",
         "--transfers", tmp/"log", "--cell-time", str(T), "--tape-start", str(start),
-        "--line-time", str(line)]))
+        "--line-time", str(line), *options]))
     lines = (tmp/"log").read_text().splitlines()
 
     now, expected = 0, []
@@ -226,7 +233,8 @@ def case(rng, tmp, seen):
             tape.give(zone, [drum[(first+k) % 2048] for k in range(count*width)], count, T)
         elif kind == "read":
             tape.give(zone, None, -(-len(tape.zones[zone])//width), T)
-        text, now, late = transfer(kind, tape, zone, full, first, count, T, now, drum)
+        text, now, late = transfer(kind, tape, zone, full, first, count, T,
+                                   *motion["punch" if kind == "punch" else "magnetic"], now, drum)
         expected.append(text)
         seen.add((kind, full, late))
         if kind == "punch":
@@ -258,6 +266,8 @@ with TemporaryDirectory(dir="build") as name:
     run = ["build/ural1-run", image, "--max-tacts", "1"]
     for bad in (["--cell-time", "11818180"], ["--cell-time", "14444445"], ["--line-time", "0"],
                 ["--line-time", "4294967296"], ["--tape-start", "-1"], ["--elapsed"],
+                ["--tape-lag", "0"], ["--tape-lag", "0,1000000001"], ["--tape-lag", "0,0,0"],
+                ["--tape-coast", "16,0"], ["--tape-coast", "-1,0"], ["--tape-coast", "0,"],
                 ["--transfers", image]):
         assert subprocess.run([*run, *bad], capture_output=True).returncode == 2, bad
     assert "elapsed" not in json.loads(subprocess.check_output([*run, "--summary"]))

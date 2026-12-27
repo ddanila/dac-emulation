@@ -316,6 +316,22 @@ static void default_timing(struct ural1 *m)
         m->cell_time = URAL1_CELL_NS;
     if (!m->line_time)
         m->line_time = URAL1_LINE_NS;
+    if (!m->motion_set) {
+        m->lag[0] = URAL1_PUNCHED_LAG_NS;
+        m->lag[1] = URAL1_MAGNETIC_LAG_NS;
+        m->coast[0] = m->coast[1] = URAL1_COAST_CELLS;
+        m->motion_set = true;
+    }
+}
+
+bool ural1_set_tape_motion(struct ural1 *m, bool magnetic, uint32_t lag, uint32_t coast)
+{
+    if (lag > URAL1_LAG_MAX_NS || coast > URAL1_COAST_MAX_CELLS || m->device)
+        return false;
+    default_timing(m); /* the other tape keeps its values */
+    m->lag[magnetic] = lag;
+    m->coast[magnetic] = coast;
+    return true;
 }
 
 bool ural1_set_timing(struct ural1 *m, uint32_t cell, uint64_t start, uint32_t line)
@@ -519,7 +535,10 @@ void ural1_initial_start(struct ural1 *m)
     select_zone(m, 0010002);
 }
 
-/* B261, B357, B372. A zone is a number cell, two blanks, data and 15 blanks. */
+/* B261, B357, B372. A zone is 8 blanks, a number cell, two blanks, data and
+   7 blanks. No number may stand just before the heads at rest (B512). */
+#define NUMBER_CELL 8
+
 static uint64_t zone_length(const struct ural1 *m, const struct ural1_zone *z, bool punch)
 {
     unsigned held = punch ? z->count : (z->count + 1) / 2;
@@ -651,14 +670,18 @@ static void time_transfer(struct ural1 *m, const struct ural1_media *media,
     /* The displayed end of a recording is four ahead. */
     t->last = (m->command & 04000) | ((m->command - (record ? 4 : 0)) & 03777);
     t->cell = m->cell_time;
+    t->lag = m->lag[!punch];
+    t->coast = m->coast[!punch];
     t->loop = tape_loop(m, media, punch);
     if (within < 010000)
         *position += zone_start(m, media, punch, within);
     t->origin = *position % t->loop;
-    t->zone = zone_start(m, media, punch, z->number);
+    t->zone = zone_start(m, media, punch, z->number) + NUMBER_CELL * t->cell;
     if (t->zone < t->origin)
         t->zone += t->loop;
-    uint64_t first = m->tape_started + t->zone - t->origin + (t->count + 3) * t->cell;
+    /* The tape stands for the lag, then moves at full speed (B272, B274). */
+    uint64_t moving = m->tape_started + t->lag;
+    uint64_t first = moving + t->zone - t->origin + (t->count + 3) * t->cell;
     t->sl = first + (punch ? 0 : 30000);
     /* A recording reads two more words (B370). */
     uint64_t pulse = drum_access(t->sl + 300000, t->last + (record ? 2 << t->full : 0));
@@ -669,7 +692,8 @@ static void time_transfer(struct ural1 *m, const struct ural1_media *media,
         t->words[i] = record ? drum_word(m, t->full, t->last + (i << t->full))
                              : tape_word(z, punch, t->full, t->count - 1 + i);
     final_registers(m, first, t->sl + t->cell < t->end);
-    *position = (t->origin + t->stop - m->tape_started) % t->loop;
+    /* The coast (B507, B510) takes no machine time. */
+    *position = (t->origin + t->stop - moving + t->coast * t->cell) % t->loop;
     m->elapsed = t->done;
 }
 

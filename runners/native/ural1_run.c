@@ -99,11 +99,11 @@ static void log_transfer(FILE *out, const struct ural1_transfer *t)
 {
     static const char *const names[] = {"none", "punch", "read", "record"};
     fprintf(out, "transfer kind=%s full=%d count=%u last=%04o cell=%" PRIu64
-            " start=%" PRIu64 " origin=%" PRIu64 " zone=%" PRIu64 " loop=%" PRIu64
+            " lag=%" PRIu64 " coast=%u start=%" PRIu64 " origin=%" PRIu64 " zone=%" PRIu64 " loop=%" PRIu64
             " sl=%" PRIu64 " end=%" PRIu64 " stop=%" PRIu64 " done=%" PRIu64
             " words=%012" PRIo64 ",%012" PRIo64 ",%012" PRIo64 ",%012" PRIo64
             " s=%012" PRIo64 " r=%012" PRIo64 "\n",
-            names[t->kind], t->full, t->count, t->last, t->cell, t->start, t->origin,
+            names[t->kind], t->full, t->count, t->last, t->cell, t->lag, t->coast, t->start, t->origin,
             t->zone, t->loop, t->sl, t->end, t->stop, t->done,
             t->words[0], t->words[1], t->words[2], t->words[3], t->s, t->r);
 }
@@ -200,6 +200,23 @@ static bool aliases(const char *a, const char *b)
                             x.st_dev == y.st_dev && x.st_ino == y.st_ino);
 }
 
+/* Two decimal numbers up to the 32-bit limit: punched tape, magnetic tape. */
+static bool pair(const char *text, uint32_t value[2])
+{
+    for (unsigned i = 0; i < 2; ++i) {
+        if (*text < '0' || *text > '9')
+            return false;
+        char *end;
+        errno = 0;
+        uintmax_t n = strtoumax(text, &end, 10);
+        if (errno || n > UINT32_MAX || *end != (i ? '\0' : ','))
+            return false;
+        value[i] = n;
+        text = end + 1;
+    }
+    return true;
+}
+
 int main(int argc, char **argv)
 {
     static struct ural1_zone punched[128], magnetic[256];
@@ -211,6 +228,8 @@ int main(int argc, char **argv)
     const char *path = NULL, *mount = NULL, *drum = NULL, *output = NULL;
     const char *checks = NULL, *arithmetic = NULL, *transfers = NULL;
     uint64_t cell = URAL1_CELL_NS, start = 0, line = URAL1_LINE_NS;
+    uint32_t lag[2] = {URAL1_PUNCHED_LAG_NS, URAL1_MAGNETIC_LAG_NS};
+    uint32_t coast[2] = {URAL1_COAST_CELLS, URAL1_COAST_CELLS};
     bool summary = false, elapsed = false, selected[2048] = {false}, has_selection = false;
     unsigned stops[2048], count = 0, resume = 0;
     for (int i = 1; i < argc; ++i) {
@@ -264,6 +283,12 @@ int main(int argc, char **argv)
             output = argv[++i];
         } else if (!strcmp(arg, "--summary")) {
             summary = true;
+        } else if (!strcmp(arg, "--tape-lag") && i+1 < argc) {
+            if (!pair(argv[++i], lag))
+                goto usage;
+        } else if (!strcmp(arg, "--tape-coast") && i+1 < argc) {
+            if (!pair(argv[++i], coast))
+                goto usage;
         } else if (!strcmp(arg, "--elapsed")) {
             elapsed = true;
         } else if (!strcmp(arg, "--transfers") && !transfers && i+1 < argc) {
@@ -281,7 +306,9 @@ int main(int argc, char **argv)
     if (!path || !budget || (machine.magnetic.writable && !output) ||
         (has_selection && !checks) || (elapsed && !summary) ||
         cell > UINT32_MAX || line > UINT32_MAX ||
-        !ural1_set_timing(&machine, cell, start, line))
+        !ural1_set_timing(&machine, cell, start, line) ||
+        !ural1_set_tape_motion(&machine, false, lag[0], coast[0]) ||
+        !ural1_set_tape_motion(&machine, true, lag[1], coast[1]))
         goto usage;
     /* Every output needs its own file. The two inputs may be the same. */
     const char *files[] = {path, mount, drum, output, checks, arithmetic, transfers};
@@ -412,6 +439,7 @@ usage:
           "[--keys MASK] [--magnetic PATH] [--magnetic-write --dump-magnetic PATH] "
           "[--resume-at OCTAL]... [--dump-drum PATH] [--summary] [--arithmetic PATH] "
           "[--checkpoints PATH [--checkpoint-at OCTAL]...] [--cell-time NS] "
-          "[--tape-start NS] [--line-time NS] [--elapsed] [--transfers PATH]\n", stderr);
+          "[--tape-start NS] [--line-time NS] [--tape-lag PUNCHED,MAGNETIC] "
+          "[--tape-coast PUNCHED,MAGNETIC] [--elapsed] [--transfers PATH]\n", stderr);
     return 2;
 }

@@ -74,15 +74,20 @@ of Yushchenko (1963), Sm9 is p. 9 of Smolnikov.
   The tact count itself never includes waits.
 - A tape cell takes 13 ms (B498, B520). The setting accepts 11,818,181 to
   14,444,444 ns (Y198, B527). A half word takes a whole cell (B242, B373).
-- Each tape is a loop of zones in number order. A zone has one number cell,
-  two blanks, its data and 15 blanks (B261, B357, B372). Its data cells
+- Each tape is a loop of zones in number order. A zone has 8 blank
+  cells, one number cell, two blanks, its data and 7 blanks (B261, B357,
+  B372). So position 0 lies in a gap (B512 p. 91). Its data cells
   never become fewer. Loaded magnetic lines take one cell each. If a zone is
   read as halves, it then keeps a cell for each half. All intervals after
   the header of a punched zone count as data, a punched gap too.
-- The tape starts at the end of the first tact and stops at the first tact
-  boundary after the end signal. One idle tact follows (B370–371). The
-  search takes the first number cell that passes completely. Start-up and
-  coasting take no time, because the books give none.
+- The tape gets its start at the end of the first tact and its stop at the
+  first tact boundary after the end signal. One idle tact follows
+  (B370–371). The search takes the first number cell that passes completely.
+- After the start the tape stands for a lag, 50 ms punched and 25 ms
+  magnetic, then runs at full speed. After the stop it coasts two cells. The
+  machine does not wait for that, but the next search begins further on, with
+  the full lag. Lag and coast are estimates from data of the drive motor
+  (B272 p. 92, B274 fig. 10.12, B507 p. 97, B510 p. 93).
 - Initial input has no tact of 31. Its search tact is the first.
 - The end signal waits for four drum pulses of the last word and the next
   C4 pulse (B226–227, B241–242, B370, B420). A recording first reads two
@@ -98,11 +103,14 @@ of Yushchenko (1963), Sm9 is p. 9 of Smolnikov.
   modes and the print button take no line time.
 
 Call `ural1_set_timing` for the cell time, the start position of both tapes
-and the line time. It refuses bad values and calls during a transfer. Reset
-keeps the settings, the elapsed time and the tape positions. After a group
+and the line time. Call `ural1_set_tape_motion` for the lag (0 to 1 s) and
+coast (0 to 15 cells) of one tape. A machine that never does gets the
+estimates. Both refuse bad values and calls during a transfer. Reset
+keeps all settings, the elapsed time and the tape positions. After a group
 `transfer` in the machine structure gives its times, words, S and R.
 
 In the runner use `--cell-time NS`, `--tape-start NS` and `--line-time NS`.
+`--tape-lag PUNCHED,MAGNETIC` takes ns, `--tape-coast PUNCHED,MAGNETIC` cells.
 `--elapsed` adds `elapsed` to the final `--summary` object. `--transfers PATH`
 writes one line per finished group. The path may be `/dev/stderr`. Times are
 decimal ns, words and registers octal. `origin` and `zone` are tape
