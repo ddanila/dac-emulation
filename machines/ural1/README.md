@@ -127,7 +127,8 @@ and `operand` describe the executing instruction. `before_s`, `before_r`
 and `before_extra` precede it within the tact. `s`, `r`, `extra`, `omega`
 and `phi` give the state after the tact.
 
-- For 05 and 06, `factor` is the direct multiplicand. `partials` gives
+- For 05 and 06, `factor` is the direct multiplicand without the extra
+  places of R, which 05 also uses. `partials` gives
   35 raw 43-bit sums after the magnitude bits, most significant first.
   `unrounded` is the input to final rounding. `correction` is the signed
   change in units of the last main accumulator place.
@@ -263,6 +264,18 @@ the more detailed transfers below.
   trigger is 1. Store, print, 04, 06 and 12–15 invert the digits of S by the
   trigger. A store or print, also in the listing of S, takes its sign from
   the overflow digit (T99 p. 93). 10 and 11 use the sign digit of S.
+- R has six extra places too (`r_extra`). 11 to the right and the first tact
+  of 15 to the right shift digits into them without rounding (T54 p. 51, T57
+  p. 54, T66 p. 63, T97 p. 91). A copy from R to S takes them along, inverted
+  for a negative word (T100 p. 94). A copy from S to R, a store and a print
+  ignore the extra places of S (T98 p. 92, T171–172, T175–176). Every
+  operation that loads R clears its extra places, so only 05 can use them,
+  after 11 to the right. That use follows from figs. 8.16 and 8.56, no
+  printed example shows it. The runner and the browser do not show `r_extra`.
+- 07 tests for equal numbers in 37 places only (fig. 8.19). A first remainder
+  between −1 and 0 units of the lowest digit counts as equal and sets φ, as
+  for 3.5 ÷ 4 units. No text mentions this. Later tacts drop the extra
+  places of the dividend.
 - T72 p. 69 distinguishes mismatch from all-zero detection. K23 note 5
   and T162 align odd short logic operands low.
 - T63–65 pp. 60–62 and T168 p. 152 describe normalization. Left

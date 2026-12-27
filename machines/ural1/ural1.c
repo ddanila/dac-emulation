@@ -53,7 +53,18 @@ static uint64_t operand_r(const struct ural1 *m)
 static void transfer(struct ural1 *m, uint64_t word)
 {
     m->r = word;
+    m->r_extra = 0;
     latch(m, encoded(word));
+}
+
+/* R and its six extra places shift as one chain (T97 p. 91, fig. 8.61 T210).
+   Then all of it goes to S, inverted for a negative word (T100 p. 94). */
+static void shift_right(struct ural1 *m, uint64_t word, unsigned places)
+{
+    uint64_t chain = (word << 6 | m->r_extra) >> places;
+    m->r = chain >> 6;
+    m->r_extra = chain & 077;
+    latch(m, encoded(m->r) ^ m->r_extra);
 }
 
 /* T127: end-around carry enters the extra adder, not position 1 of S. */
@@ -91,7 +102,8 @@ static void multiply(struct ural1 *m, uint64_t x, bool accumulate,
 {
     uint64_t y = accumulate ? operand_r(m) : operand_s(m);
     uint64_t sum = accumulate ? (m->s << 6) | m->extra : 0;
-    uint64_t part = (y & MAG) << 6;
+    /* Only 05 takes the extra places of R. S to R copies none (T98 p. 92). */
+    uint64_t part = (y & MAG) << 6 | (accumulate ? m->r_extra : 0);
     bool negative = (x ^ y) & SIGN;
     for (unsigned i = 0; i < 35; ++i) {
         sum = product_step(sum, &part, negative, x & BIT(34 - i));
@@ -99,20 +111,21 @@ static void multiply(struct ural1 *m, uint64_t x, bool accumulate,
             trace->product.partials[i] = sum;
     }
 #ifdef DAC_URAL1_EXACT_PRODUCT
-    /* Comparison build only. Keep all 70 fractional places through
+    /* Comparison build only. Keep all fractional places through
        accumulation, then take the six guards from the final magnitude.
        Preserve the normal signed-zero conventions on exact cancellation. */
-    __int128 total = (__int128)(y & MAG) * (x & MAG);
+    uint64_t factor = (y & MAG) << 6 | (accumulate ? m->r_extra : 0);
+    __int128 total = (__int128)factor * (x & MAG);
     if (negative)
         total = -total;
     if (accumulate) {
         uint64_t raw = (m->s << 6) | m->extra;
-        __int128 addend = (__int128)(m->s >> 36 ? ACC ^ raw : raw) << 29;
+        __int128 addend = (__int128)(m->s >> 36 ? ACC ^ raw : raw) << 35;
         total += m->s >> 36 ? -addend : addend;
     }
     if (total)
-        sum = total < 0 ? ACC ^ (uint64_t)(-total >> 29) : (uint64_t)(total >> 29);
-    else if ((x & MAG) && (y & MAG))
+        sum = total < 0 ? ACC ^ (uint64_t)(-total >> 35) : (uint64_t)(total >> 35);
+    else if ((x & MAG) && factor)
         sum = ACC;
 #endif
     if (trace) {
@@ -121,7 +134,7 @@ static void multiply(struct ural1 *m, uint64_t x, bool accumulate,
         trace->correction = (int)((sum >> 5) & 1) - (int)(sum >> 42);
     }
     latch(m, round_product(sum));
-    m->r = 0;
+    m->r = m->r_extra = 0;
     m->phi = accumulate && excess(m->s);
 }
 
@@ -135,11 +148,13 @@ static bool divide(struct ural1 *m, uint64_t x, struct ural1_arithmetic *trace)
         uint64_t a = (m->s << 6) | m->extra;
         uint64_t divisor = (x & MAG) << 6;
         m->r = x;
+        m->r_extra = 0;
         m->quotient = 0;
         latch(m, add(a, negative ? divisor : ACC ^ divisor));
         m->omega = false;
         m->sign = x & SIGN;
         m->phi = negative == (bool)(m->s >> 36);
+        /* 37 places, without the extra ones (fig. 8.19). */
         m->equal_magnitudes = m->s == MAIN;
     } else if (m->phase < 3) {
         /* T102, T147: the 37-bit remainder and 36-bit quotient now
@@ -206,9 +221,14 @@ static void normalize(struct ural1 *m)
 {
     uint64_t digits = digits_of(m);
     m->omega = false;
+    m->r_extra = 0;
     if (excess(m->s)) {
+        /* The lost digit stays in the highest extra place (T66 p. 63). */
+        m->r_extra = (digits & 1) << 5;
         digits = digits >> 1 | BIT(34);
-        uint64_t a = m->sign ? ACC ^ digits << 6 : digits << 6;
+        uint64_t a = digits << 6 | m->r_extra;
+        if (m->sign)
+            a ^= ACC;
         m->s = a >> 6;
         m->extra = a & 077;
         m->exponent = BIT(18);
@@ -674,7 +694,7 @@ static void final_registers(struct ural1 *m, uint64_t first, bool late)
     /* T174 p. 157. S gets direct code with the sign in the overflow digit.
        A1 is zero (T105 p. 99). The rules do not mention omega. It stays. */
     m->s = t->s;
-    m->extra = 0;
+    m->extra = m->r_extra = 0;
     m->sign = false;
     m->r = t->r;
 }
@@ -908,6 +928,7 @@ struct ural1_event ural1_tact_trace(struct ural1 *m, struct ural1_arithmetic *tr
         }
         latch(m, add(a, encoded(x)));
         m->r = (x & MAG) | (m->omega ? SIGN : 0);
+        m->r_extra = 0;
         m->phi = (op == 001 || op == 003) && excess(m->s);
         break;
     }
@@ -929,7 +950,10 @@ struct ural1_event ural1_tact_trace(struct ural1 *m, struct ural1_arithmetic *tr
     case 011: {
         unsigned shift = (direct(m->s) >> 18) & 077;
         uint64_t r = operand_r(m);
-        transfer(m, m->s >> 36 ? r >> shift : (r << shift) & WORD);
+        if (m->s >> 36)
+            shift_right(m, r, shift);
+        else
+            transfer(m, (r << shift) & WORD);
         m->omega = !(m->r & MAG);
         break;
     }
@@ -960,6 +984,7 @@ struct ural1_event ural1_tact_trace(struct ural1 *m, struct ural1_arithmetic *tr
         break;
     case 017:
         m->r = x;
+        m->r_extra = 0;
         m->sign = x & SIGN;
         m->omega = !(x & MAG);
         break;

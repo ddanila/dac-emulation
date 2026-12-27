@@ -906,6 +906,58 @@ static void triggers(void)
     assert(m.phi && !m.omega && ural1_print(&m).value == (SIGN | SIGN/2));
 }
 
+/* Load R with 17 after a count in S, shift with 11, then run one command. */
+static struct ural1 shifted(unsigned count, uint64_t r, unsigned op, uint64_t x)
+{
+    struct ural1 m = {.drum = {0204000 | count, 0174102, 0110000, op << 12 | 04104},
+                      .response = URAL1_BLOCK};
+    put(&m, 0102, r);
+    put(&m, 0104, x);
+    ural1_fetch(&m, 0);
+    for (unsigned i = 0; i < 4; ++i)
+        ural1_tact(&m);
+    return m;
+}
+
+static void extra_places(void)
+{
+    /* T57 p. 55, 11 places to the right. 00 changes nothing. */
+    struct ural1 m = shifted(11, UINT64_C(0266515171577), 0, 0);
+    assert(m.r == UINT64_C(055523236) && m.r_extra == 033);
+    assert(m.s == m.r && m.extra == 033);
+
+    /* T66 p. 63, the first tact of 15 after an overflow. */
+    m = (struct ural1){.drum = {0024100, 0034102, 0154104}, .response = URAL1_BLOCK};
+    put(&m, 0100, WORD_ONES);
+    put(&m, 0102, UINT64_C(0223000000000));
+    ural1_fetch(&m, 0);
+    for (unsigned i = 0; i < 3; ++i)
+        ural1_tact(&m);
+    assert(m.s == UINT64_C(01466400000000) && m.extra == 037);
+    assert(m.r == UINT64_C(0711377777777) && m.r_extra == 040);
+    ural1_tact(&m);
+    assert(!m.extra && !m.r_extra);
+
+    /* 3 shifted by one place is 1.5. 05 multiplies all of it by 3/4:
+       1.5 + 1.125 rounds to 3 and 1.5 - 1.125 to 0. */
+    m = shifted(1, 3, 005, SIGN/4*3);
+    assert(m.s == 3 && !m.extra && !m.r_extra);
+    m = shifted(1, 3, 005, SIGN | SIGN/4*3);
+    assert(!m.s && !m.extra);
+
+    /* 1.5 - 2 = -0.5 has no main digits and prints as -0. */
+    m = shifted(1, 3, 003, 2);
+    assert(m.s == NEG_ZERO && m.extra == 037 && !m.r_extra && m.omega);
+    assert(ural1_print(&m).value == SIGN);
+
+    /* 3.5 / 4 leaves -0.5 after one tact, which counts as equal numbers. */
+    m = shifted(1, 7, 007, 4);
+    assert(m.s == NEG_ZERO && m.extra == 037 && !m.r_extra);
+    while (!ural1_tact(&m).done)
+        ;
+    assert(m.s == SIGN && !m.extra && m.phi && !m.omega);
+}
+
 static void odd_addresses(void)
 {
     struct ural1 m = {.drum = {0024101, 0164103, 0124101,
@@ -970,6 +1022,7 @@ int main(void)
 {
     zeros();
     triggers();
+    extra_places();
     odd_addresses();
     transfer_time();
     tape_motion();

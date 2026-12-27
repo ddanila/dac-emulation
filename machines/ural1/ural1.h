@@ -118,6 +118,8 @@ struct ural1 {
     /* Sign trigger A1 of R, shared with S. Operations that read R take its
        sign from here, not from r. It can differ from the sign digit of S. */
     bool sign;
+
+    unsigned r_extra; /* six places below R, filled by shifts to the right */
 };
 
 /* Zero-initialize, load 18-bit halves into drum, set switches and fetch. */
