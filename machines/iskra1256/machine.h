@@ -54,6 +54,7 @@ typedef struct {
   bool subtract, fields, indexed_rom, peripheral, retire;
   bool probe_unlisted; /* allow raw decode under strict retirement guards */
   bool probe_common; /* open decoder outputs, common clocks only */
+  bool ram_exec; /* experimental, 16 KiB data space with shared upper 8 KiB */
   bool decimal, expansion; /* digit serial trial and second P1 bank */
   bool empty_expansion; /* released data pins and timeout outside local RAM */
 } iskra_experiment;
@@ -78,7 +79,7 @@ typedef struct {
 
 typedef struct {
   iskra_decimal bcd;
-  bool second_bank;
+  uint8_t second_bank; /* 4 KiB bank number, 0..1 on stock configurations */
   iskra_io_port io;
   uint8_t saved_ap, page_operand;
   iskra_byte index_n;
@@ -106,6 +107,9 @@ typedef struct {
   bool memory_ready, cpu_call, call_withdrawn, read_unrouted;
   iskra_memory_bus memory;
   iskra_ram ram, expansion; /* Last so half-cycles skip the arrays. */
+  /* When enabled, the lower half mirrors the boot ROM. The upper half is
+   * the single shared byte array seen by fetch and the data port. */
+  uint8_t program[ISKRA_ROM_SIZE];
 } iskra_state;
 
 typedef struct {

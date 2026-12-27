@@ -638,5 +638,18 @@ int main(void) {
   iskra_machine_power(&m);
   assert(iskra_machine_run(&m, 12, ISKRA_ROM_SIZE) == ISKRA_BUDGET);
   assert(iskra_machine_tick(&m) == ISKRA_NEED_CONDITION);
+  iskra_profile modified=iskra_circuit_boot();
+  modified.experiment.ram_exec=true;
+  assert(iskra_machine_init(&m,rom,sizeof rom,modified));
+  m.state.seq.page=32;
+  m.state.seq.ap.low=0;
+  m.state.program[8192]=0x23;
+  m.state.program[8193]=42;
+  assert(iskra_machine_run(&m,500,8194)==ISKRA_BREAK);
+  assert(m.state.regs.rgcm.value==213);
+  saved=iskra_machine_save(&m);
+  iskra_machine_power(&m);
+  assert(!m.state.program[8193]);
+  assert(iskra_machine_load(&m,&saved) && m.state.program[8193]==42);
   return 0;
 }
