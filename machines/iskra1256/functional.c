@@ -17,12 +17,24 @@ static inline void record(iskra_functional *m, iskra_access_kind kind,
   }
 }
 
+bool iskra_functional_ram_exec(iskra_functional *m, bool enable) {
+  if (enable && m->ram_size < 0x4000) return false;
+  m->ram_exec = enable;
+  return true;
+}
+
+/* A single logical program bus for opcodes, operands, TABLE and DISPATCH.
+ * Assume no extra wait states. This is a simulation option, not board timing. */
+static uint8_t program_byte(const iskra_functional *m, unsigned address) {
+  return m->ram_exec && address >= 0x2000 ? m->ram[address] : m->image[address];
+}
+
 static bool available(iskra_functional *m, unsigned address, iskra_access_kind kind) {
-  if (m->observe) {
-    bool present = address < 0x4000 && (!m->valid || m->valid[address]);
-    record(m,kind,address,present ? m->image[address] : 0,255,present);
-  }
-  if (address < 0x4000 && (!m->valid || m->valid[address])) {
+  bool mapped = m->ram_exec && address >= 0x2000;
+  bool present = address < 0x4000 &&
+      (mapped ? address < m->ram_size : !m->valid || m->valid[address]);
+  if (m->observe) record(m,kind,address,present ? program_byte(m,address) : 0,255,present);
+  if (present) {
     if (m->reads) m->reads[address] = 1;
     return true;
   }
@@ -189,11 +201,11 @@ iskra_functional_result iskra_functional_step(iskra_functional *m) {
   if (m->observe) m->observe->count = 0;
   if (!available(m, pc, ISKRA_FETCH_OP)) return ISKRA_F_HOLE;
   unsigned old_acc = m->acc;
-  unsigned raw = m->image[pc], op = iskra_semantic(raw), next = iskra_next(pc, 1), operand = 0;
+  unsigned raw = program_byte(m,pc), op = iskra_semantic(raw), next = iskra_next(pc, 1), operand = 0;
   iskra_functional_result result = ISKRA_F_STEP;
   if (iskra_operand(op)) {
     if (!available(m, next, ISKRA_FETCH_ARG)) return ISKRA_F_HOLE;
-    operand = m->image[next];
+    operand = program_byte(m,next);
     next = iskra_next(pc, 2);
   }
   if (op < I_XOR) {
@@ -217,7 +229,7 @@ iskra_functional_result iskra_functional_step(iskra_functional *m) {
   } else if (op == I_TABLE) {
     unsigned address = page | m->acc;
     if (!available(m, address, ISKRA_LOOKUP)) return ISKRA_F_HOLE;
-    m->acc = m->image[address];
+    m->acc = program_byte(m,address);
   } else if (op == I_EXCHANGE) {
     m->output = m->acc;
     m->acc = m->input;
@@ -238,8 +250,8 @@ iskra_functional_result iskra_functional_step(iskra_functional *m) {
   } else if (op == I_DISPATCH) {
     unsigned slot = iskra_next(pc, 2 + m->acc);
     if (!available(m, next, ISKRA_FETCH_ARG) || !available(m, slot, ISKRA_LOOKUP)) return ISKRA_F_HOLE;
-    if (raw != op && m->image[next] > 63) return ISKRA_F_ALIAS_PAGE;
-    next = (m->image[next] << 8) | m->image[slot];
+    if (raw != op && program_byte(m,next) > 63) return ISKRA_F_ALIAS_PAGE;
+    next = (program_byte(m,next) << 8) | program_byte(m,slot);
     m->bank = next & 0x2000;
     m->acc = 0;
   } else if (op == I_BANK) {

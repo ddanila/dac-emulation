@@ -351,7 +351,30 @@ static void continuous_clock(void) {
   assert(iskra_run_until(&m, 700) == ISKRA_F_OPCODE && m.ticks == 687);
 }
 
+static void upper_ram(void) {
+  uint8_t rom[16384] = {0x31, 0, 7};
+  uint8_t valid[16384] = {1,1,1};
+  iskra_functional m;
+  iskra_functional_init(&m,rom,valid);
+  assert(!iskra_functional_ram_exec(&m,true));
+  m.ram_size = 16384;
+  assert(iskra_functional_ram_exec(&m,true));
+  m.ram[0x2007] = 0x23; /* ADDI */
+  m.ram[0x2008] = 42;
+  m.ram[0x2009] = 0x3b; /* RET */
+  assert(iskra_functional_run(&m,4)==ISKRA_F_LIMIT);
+  assert(m.pc==3 && !m.sp && m.acc==42 && !m.bank);
+  m.pc=0x2007;
+  m.ram[0x2008]=1;
+  assert(iskra_functional_step(&m)==ISKRA_F_STEP && m.acc==43);
+  assert(iskra_functional_ram_exec(&m,false));
+  assert(iskra_functional_step(&m)==ISKRA_F_HOLE);
+  iskra_functional_init(&m,rom,valid);
+  assert(!m.ram_exec);
+}
+
 int main(void) {
+  upper_ram();
   continuous_clock();
   logical_carry();
   cassette_test();

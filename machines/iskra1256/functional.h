@@ -40,6 +40,7 @@ typedef struct {
  * are supplied by the caller and must each cover 0x4000 reader bytes. */
 typedef struct {
   const uint8_t *image, *valid;
+  bool ram_exec; /* Experimental upper bank mapped to data RAM. */
   /* Optional caller-owned 0x4000-byte read map. Set after init.
    * Each successful opcode, operand or table read marks its byte. */
   uint8_t *reads;
@@ -65,6 +66,7 @@ typedef enum {
   ISKRA_F_ALIAS_PAGE, ISKRA_F_ALIAS_DIGIT
 } iskra_functional_result;
 
+bool iskra_functional_ram_exec(iskra_functional *, bool enable);
 void iskra_functional_init(iskra_functional *, const uint8_t *image, const uint8_t *valid);
 iskra_functional_result iskra_functional_step(iskra_functional *);
 /* Stop on a display or printer byte (output), keyboard wait, fault or budget. */
