@@ -47,6 +47,14 @@ with TemporaryDirectory(dir="build") as tmp:
             assert row[field] == format(t[key], f"0{width}o")
         assert row["phi"] is bool(t["phi"]) and row["omega"] is bool(t["omega"])
 
+    # The lamp total follows the clock through tape and printer waits.
+    lamps = Path(tmp) / "lamps"
+    timed = json.loads(subprocess.check_output(
+        [*args, "--summary", "--elapsed", "--lamps", lamps]))
+    rows = list(map(json.loads, lamps.read_text().splitlines()))
+    assert len(rows) == len(trace) and max(r["total"] for r in rows) > 100000
+    assert sum(r["total"] for r in rows) * 1000 == timed["elapsed"]
+
     partial = json.loads(subprocess.check_output(
         ["build/ural1-run", image, "--summary", "--max-tacts", "1"]))
     assert partial["reason"] == "budget" and partial["instructions"] == 0
@@ -97,3 +105,14 @@ with TemporaryDirectory(dir="build") as tmp:
         assert len(row["digits"]) == len(row["remainders"]) == (
             18 if row["phase"] in (2, 3) else 0)
     assert subprocess.run([*args, "--arithmetic", image], capture_output=True).returncode == 2
+
+    # Lamp times come one line per tact and leave the trace alone.
+    both = [*args, "--lamps", lamps, "--arithmetic", detail]
+    assert trace == list(map(json.loads, subprocess.check_output(both).splitlines()))
+    rows = list(map(json.loads, lamps.read_text().splitlines()))
+    assert [(r["tact"], r["pc"]) for r in rows] == [
+        (i, t["origin"]) for i, t in enumerate(trace, 1)]
+    assert all(r["total"] == 10000 for r in rows)
+    assert [len(rows[0][k]) for k in ("decoder", "counter", "command", "s", "r")] == [
+        5, 11, 18, 37, 36]
+    assert subprocess.run([*args, "--lamps", image], capture_output=True).returncode == 2

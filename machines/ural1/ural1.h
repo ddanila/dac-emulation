@@ -74,6 +74,13 @@ struct ural1_transfer {
     unsigned coast;
 };
 
+/* Microseconds each panel lamp was lit, lowest digit first, summed over the
+   tacts made with it. Zero it to start again. The README lists what is
+   documented and what is approximate. */
+struct ural1_lamps {
+    uint64_t s[37], r[36], command[18], decoder[5], counter[11], omega, phi, total;
+};
+
 struct ural1 {
     uint32_t drum[2048], command;
     unsigned pc, f, keys, decoder;
@@ -82,7 +89,8 @@ struct ural1 {
     uint64_t s, r;  /* raw 37-bit modified ones' complement and 36-bit direct,
                        see also sign */
     unsigned extra;
-    bool omega, phi, phi_lamp;
+    bool omega, phi; /* the lamps on the panel show these */
+    bool phi_latch;  /* neon in the third rack, see ural1_clear_phi */
 
     /* Panel switches and peripheral state. */
     bool drum_block, magnetic_block, stop_punch, stop_magnetic;
@@ -127,6 +135,9 @@ struct ural1 {
 void ural1_fetch(struct ural1 *m, unsigned entry);
 struct ural1_event ural1_tact(struct ural1 *m);
 struct ural1_event ural1_tact_trace(struct ural1 *m, struct ural1_arithmetic *trace);
+/* Either observation may be NULL. Neither changes the result. */
+struct ural1_event ural1_tact_lamps(struct ural1 *m, struct ural1_arithmetic *trace,
+                                    struct ural1_lamps *lamps);
 
 /* Set ns per tape cell, the position of both tapes and ns per printed line.
    Returns false and changes nothing for a cell time out of range, a zero
@@ -141,10 +152,13 @@ bool ural1_set_tape_motion(struct ural1 *m, bool magnetic, uint32_t lag, uint32_
 bool ural1_parse_tape(struct ural1_media *media, const char *text, bool magnetic);
 void ural1_initial_start(struct ural1 *m);
 void ural1_reset(struct ural1 *m);
+/* The button that clears the latch. The latch records that phi occurred while
+   it was not blocked, and has no effect on the machine. */
 void ural1_clear_phi(struct ural1 *m);
 void ural1_pause(struct ural1 *m);
 void ural1_resume(struct ural1 *m);
 struct ural1_event ural1_step(struct ural1 *m);
+struct ural1_event ural1_step_lamps(struct ural1 *m, struct ural1_lamps *lamps);
 void ural1_enter_command(struct ural1 *m, unsigned command);
 void ural1_enter_number(struct ural1 *m, uint64_t number);
 uint64_t ural1_control(const struct ural1 *m);

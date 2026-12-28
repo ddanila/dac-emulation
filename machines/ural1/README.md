@@ -152,6 +152,68 @@ The optional `partials` still show the six-place calculation, while
 `unrounded` gives the six guard positions from the exact sum. This
 alternative is absent from the normal runner and WebAssembly module.
 
+## Lamp times
+
+Call `ural1_tact_lamps` or `ural1_step_lamps` with a caller-owned
+`struct ural1_lamps`. It adds up the µs each panel lamp was lit, lowest digit
+first, and their `total`. Share of time lit is the brightness of a lamp. The
+results of the machine do not change. A stopped machine adds nothing, so draw
+its state instead. Ordinary tacts do no work for this.
+
+In the runner `--lamps PATH` writes one JSON line per tact, in trace and summary
+mode. `tact` counts from one and `pc` is the address of the running command.
+`total`, `omega` and `phi` are µs. The arrays `decoder` (5), `counter` (11),
+`command` (18), `s` (37) and `r` (36) hold µs per lamp, digit 1 first.
+
+The times follow these sources. И1–И5 are the working pulses (T14 fig. 7.2).
+
+- The counter is one ahead of the running command and steps at И4. A jump that
+  is taken loads it at И1 (B459 fig. 12.10, B313 p. 166).
+- The command register fills at И3 and clears at И2 of the next tact
+  (fig. 12.10). In 07 and 15 it holds the command until the last tact
+  (B321–322 pp. 178–180), in 30 the modifier until the command is added (B443
+  p. 177).
+- The decoder holds the operation for its whole tact, and zero in the idle tact
+  of a skip (B451 fig. 12.16).
+- ω and φ change at И5. И1 of the next tact clears φ, except within 07, so φ of
+  another command is a flash of 0.2 ms (T76 fig. 8.9, fig. 12.16). И1 clears ω
+  only for the commands listed in fig. 8.9. Jumps and prints leave it lit.
+- In tact one of 07 φ shows the sign of the dividend from И2 to И5 (T142
+  p. 130). For equal numbers it is set at И4 of tact four.
+- R fills in four groups as the word passes the heads. S changes at И3 in
+  additions (T127 p. 117). 05 and 06 show 35 shifts and sums in four bursts of
+  nine pulses (T139–141 pp. 127–129), 07 a remainder every 380 µs and then 36
+  shifts of the quotient (T145–151 pp. 132–138), 11 its shifts (T157–158
+  pp. 142–143).
+
+These points are approximations.
+
+- Every pulse acts at the trailing edge of its С120 pulse. Pulses shaped by
+  С50 or С100 really end up to 70 µs earlier. Clearing just before a load at the
+  same pulse is not shown, nor are carries.
+- The decoder really changes at И6, about 50 µs before the tact ends.
+- A drum group enters R at the first С120 pulse after its position has passed, as
+  for a recording (B371). A burst of shifts starts at that same pulse. Half words
+  use all four bursts.
+- A burst schedule like that of 05 is used for 12–14, with the result entering S
+  from the right. In 15 one left shift per С120 pulse follows И2, and a shift to
+  the right takes one step. Rounding in 05 and 06 is one change of S, at И4 for
+  a negative sum and at И5 otherwise. The last unit of a negative quotient is
+  part of the change at И5.
+- The sign lamp of R shows the sign digit of `r`. A word read from the drum
+  brings its own sign with the first group.
+- In 04 S shows its digits without the sign from И2 to И3.
+- The idle tact before a stop on φ keeps φ lit. The books stop the machine before
+  that tact instead (fig. 12.16).
+- After a store that disturbs the next fetch the command register stays dark
+  and the counter does not step.
+- During a group the registers show what the core holds between tacts. Rows
+  moving through R and S are not shown.
+- Waits for the printer and the tape belong to the tact that adds them to
+  `elapsed`. All lamps then keep the state from the start of that tact, with φ
+  dark. So `total` always equals the elapsed time.
+- With `print_mode` 1 φ, ω, S and R stay as they are.
+
 ## Long runs
 
 ```sh
@@ -363,8 +425,11 @@ Open readings are listed in the
   instruction, including its idle tact. The reported split normalization malfunction has no specified
   numerical result and is not simulated. Use `ural1_tact` for debugging
   within a group.
-- Z7–8 pp. 6–7 distinguish the φ lamp from overflow control.
-  `ural1_clear_phi` clears only the indication. Z12–15 pp. 11–14 and
+- The φ lamp on the panel shows φ of the arithmetic unit, `phi` (B345
+  p. 224). A latch in the third rack, `phi_latch`, remembers that φ occurred.
+  Its neon is on the cell itself. It is set only while φ is not blocked, for 07
+  at the end of tact four (B316 fig. 12.15, B450 p. 171, Smolnikov p. 97).
+  `ural1_clear_phi` is the button that clears it. That has no other effect. Z12–15 pp. 11–14 and
   M104–105 pp. 103–104 describe command and number entry and drum
   inspection. To skip a tact enter a zero command and step. Use
   `control_address` with `ural1_control` for the display. The model
@@ -390,9 +455,14 @@ Instantiate one standalone module per machine, call `_initialize` and
 and action numbers and the ordered Float64 snapshot (all integers fit
 exactly). Entries 40 and 41 give the kind of the tact just made and
 of a pending idle tact (0 none, 1 skip, 2 retry). Entry 42 is the elapsed
-time in ns, exact for the first 104 days. `ural_timing` sets the cell time,
+time in ns, exact for the first 104 days. Entry 6 is φ for the lamp, entry 7
+the latch. `ural_timing` sets the cell time,
 tape start and line time and returns 0 if it refuses them. A mounted tape
 begins at the tape start.
+`ural_lamps_clear` starts and restarts the [lamp times](#lamp-times).
+`ural_lamps` returns them as 110 Float64 values in µs, lowest digit first: S
+0–36, R 37–72, command register 73–90, decoder 91–95, counter 96–106, ω 107, φ
+108 and the total 109. Each call refreshes the array.
 Action zero observes without advancing. Copy the snapshot
 before the next action. Drum and exported zones are Uint32 arrays.
 Stage up to 4,000,000 bytes at `ural_buffer` and mount only while stopped.

@@ -1,5 +1,6 @@
 #include "ural1.h"
 #include <assert.h>
+#include <string.h>
 
 #define SIGN (UINT64_C(1) << 35)
 #define NEG_ZERO ((UINT64_C(1) << 37) - 1)
@@ -474,9 +475,24 @@ static void panel(void)
     ural1_enter_number(&m, SIGN / 2);
     ural1_enter_command(&m, 0010010);
     ural1_step(&m);
-    assert(m.phi && m.phi_lamp);
+    assert(m.phi && m.phi_latch);
     ural1_clear_phi(&m);
-    assert(m.phi && !m.phi_lamp);
+    assert(m.phi && !m.phi_latch);
+    m.idle = URAL1_NO_IDLE;
+    m.response = URAL1_BLOCK;
+    ural1_enter_number(&m, SIGN / 2);
+    ural1_enter_command(&m, 0010010);
+    ural1_step(&m);
+    assert(m.phi && !m.phi_latch);
+
+    /* An overflow in tact one of 07 reaches the latch in tact four. */
+    m = (struct ural1){.drum = {0070010, [010] = 0200000}, .s = SIGN / 2 + 1};
+    ural1_fetch(&m, 0);
+    for (unsigned i = 0; i < 4; ++i) {
+        assert(!m.phi_latch && m.phi == (i > 0));
+        ural1_tact(&m);
+    }
+    assert(m.phi_latch);
 }
 
 /* Each idle tact needs its own press. Panel actions wait for the end of
@@ -1055,8 +1071,110 @@ static void odd_addresses(void)
     assert(WORD(m, 0110) == WORD_ONES);
 }
 
+static void bounded(const uint64_t *lamps, unsigned count, uint64_t total)
+{
+    for (unsigned i = 0; i < count; ++i)
+        assert(lamps[i] <= total);
+}
+
+/* Shares of a tact, against the film of a real machine where it shows them. */
+static void lamp_times(void)
+{
+    /* A negative dividend lights phi in tact one of 07. An overflow lights it
+       in the other three. Otherwise it stays dark (T142 p. 130). */
+    static const struct { uint32_t dividend, divisor; bool first, rest; } cases[] = {
+        {0500000, 0700000, true, false}, {0100000, 0300000, false, false},
+        {0340000, 0261344, false, true}, {0740000, 0661344, true, true},
+    };
+    for (unsigned c = 0; c < 4; ++c) {
+        struct ural1 m = {.response = URAL1_BLOCK, .drum = {[0100] = 0020010,
+            0070011, 0020012, [010] = cases[c].dividend, cases[c].divisor}};
+        ural1_fetch(&m, 0100);
+        ural1_tact(&m);
+        for (unsigned i = 0; i < 4; ++i) {
+            struct ural1_lamps l = {0};
+            ural1_tact_lamps(&m, NULL, &l);
+            bool lit = i ? cases[c].rest : cases[c].first;
+            assert(l.total == 10000 && (lit ? l.phi > 9000 : l.phi < 500));
+            /* The counter stands behind 07. The register holds 07 for three
+               tacts and clears early in the fourth. */
+            assert(l.counter[1] > 9000 && l.counter[0] < 500 && l.counter[6] == 10000);
+            assert(i < 3 ? l.command[12] == 10000 : l.command[12] < 1000);
+            assert(l.decoder[0] == 10000 && !l.decoder[4]);
+        }
+    }
+
+    /* A skipped cell never shows in the counter after a jump that is taken. */
+    struct ural1 m = {.drum = {0220003, 0, 0, 0340000}};
+    struct ural1_lamps l = {0};
+    ural1_fetch(&m, 0);
+    ural1_tact_lamps(&m, NULL, &l);
+    assert(l.counter[0] > 9000 && l.counter[1] > 9000 && l.counter[2] < 500);
+
+    /* Omega and the command register are lit for a small part of the time. The
+       multiplicand moves through R, the sums stand in S. */
+    m = (struct ural1){.drum = {0020010, 0060010, 0030010, 0220000, [010] = 0500000}};
+    l = (struct ural1_lamps){0};
+    ural1_fetch(&m, 0);
+    for (unsigned i = 0; i < 40; ++i)
+        ural1_tact_lamps(&m, NULL, &l);
+    assert(l.total == 400000 && l.omega && l.omega < l.total / 20);
+    for (unsigned i = 0; i < 18; ++i)
+        assert(l.command[i] < l.total / 10);
+    assert(l.r[34] < l.r[20] && l.r[20]);
+
+    /* Phi of an overflow that skips is a short flash (fig. 12.16). */
+    m = (struct ural1){.drum = {0010010, [010] = 0300000}, .s = SIGN / 2};
+    l = (struct ural1_lamps){0};
+    ural1_fetch(&m, 0);
+    for (unsigned i = 0; i < 3; ++i)
+        ural1_tact_lamps(&m, NULL, &l);
+    assert(l.phi && l.phi < 500);
+
+    /* A stopped machine adds nothing. A printer wait counts in full. */
+    m = (struct ural1){.drum = {0320000, 0320000, 0370000}, .s = SIGN};
+    l = (struct ural1_lamps){0};
+    ural1_fetch(&m, 0);
+    for (unsigned i = 0; i < 9; ++i)
+        ural1_tact_lamps(&m, NULL, &l);
+    assert(m.stop == URAL1_HALT && l.total == 620000 && l.total == m.elapsed / 1000);
+    assert(l.s[35] > 600000);
+
+    /* Any mix of commands runs alike with and without the lamps. */
+    uint64_t seed = 1;
+    for (unsigned run = 0; run < 300; ++run) {
+        struct ural1 a = {.keys = 5, .response = run % 3};
+        for (unsigned i = 0; i < 2048; ++i) {
+            seed = seed * UINT64_C(6364136223846793005) + 1442695040888963407u;
+            a.drum[i] = seed >> 46;
+        }
+        a.hold_command = run % 7 == 0;
+        a.repeat = run % 11 == 0;
+        a.print_mode = run % 13 % 3;
+        ural1_fetch(&a, 0);
+        struct ural1 b = a;
+        l = (struct ural1_lamps){0};
+        for (unsigned i = 0; i < 100 && !a.stop; ++i) {
+            ural1_tact(&a);
+            ural1_tact_lamps(&b, NULL, &l);
+            assert(a.s == b.s && a.r == b.r && a.extra == b.extra && a.pc == b.pc &&
+                   a.command == b.command && a.phi == b.phi && a.omega == b.omega &&
+                   a.stop == b.stop && a.f == b.f && a.elapsed == b.elapsed &&
+                   a.phi_latch == b.phi_latch && a.sign == b.sign);
+        }
+        assert(l.total == a.elapsed / 1000 && !memcmp(a.drum, b.drum, sizeof a.drum));
+        bounded(l.s, 37, l.total);
+        bounded(l.r, 36, l.total);
+        bounded(l.command, 18, l.total);
+        bounded(l.decoder, 5, l.total);
+        bounded(l.counter, 11, l.total);
+        assert(l.omega <= l.total && l.phi <= l.total);
+    }
+}
+
 int main(void)
 {
+    lamp_times();
     zeros();
     triggers();
     extra_places();

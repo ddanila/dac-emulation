@@ -12,6 +12,8 @@ static char buffer[4000001];
 static double state[48];
 static struct ural1_event event;
 static unsigned ticks, changes;
+static struct ural1_lamps lamps;
+static bool lamps_on;
 
 API char *ural_buffer(void) { return buffer; }
 API uint32_t *ural_drum(void) { return m.drum; }
@@ -21,6 +23,7 @@ API void ural_boot(void) {
     m.magnetic = (struct ural1_media){media[1],0,CAP,false};
     spare = media[2];
     ticks = changes = 0;
+    lamps = (struct ural1_lamps){0};
     ural1_reset(&m);
 }
 
@@ -58,6 +61,22 @@ API int ural_timing(double cell, double start, double line) {
     return ural1_set_timing(&m,(uint32_t)cell,(uint64_t)start,(uint32_t)line);
 }
 
+/* us each lamp was lit since the last clear, lowest digit first: S 0-36,
+   R 37-72, command register 73-90, decoder 91-95, counter 96-106, omega 107,
+   phi 108, total 109. The first clear also starts the count. */
+API void ural_lamps_clear(void) {
+    lamps = (struct ural1_lamps){0};
+    lamps_on = true;
+}
+API double *ural_lamps(void) {
+    static double lit[110];
+    uint64_t raw[110];
+    _Static_assert(sizeof raw == sizeof lamps, "lamp order");
+    memcpy(raw,&lamps,sizeof raw);
+    for (unsigned i = 0; i < 110; ++i) lit[i]=(double)raw[i];
+    return lit;
+}
+
 API void ural_switch(unsigned key, unsigned value) {
     switch (key) {
     case 0: m.keys=value & 127; break;
@@ -88,8 +107,11 @@ API double *ural_action(unsigned action, double value) {
     case 2: ural1_resume(&m); break;
     case 3: ural1_pause(&m); break;
     case 4: ural1_reset(&m); break;
-    case 5: event=ural1_step(&m); break;
-    case 6: if (!m.stop) { event=ural1_tact(&m); ticks++; } break;
+    case 5: event=ural1_step_lamps(&m,lamps_on ? &lamps : NULL); break;
+    case 6: if (!m.stop) {
+        event=ural1_tact_lamps(&m,NULL,lamps_on ? &lamps : NULL);
+        ticks++;
+    } break;
     case 7: ural1_enter_command(&m,(unsigned)value); break;
     case 8: ural1_enter_number(&m,(uint64_t)value); break;
     case 9: event=ural1_print(&m); break;
@@ -97,7 +119,7 @@ API double *ural_action(unsigned action, double value) {
     case 11: ural1_erase(&m,true,true,(unsigned)value); break;
     }
     if (event.committed) changes++;
-    double values[]={m.pc,m.command,m.s,m.r,m.extra,m.omega,m.phi,m.phi_lamp,
+    double values[]={m.pc,m.command,m.s,m.r,m.extra,m.omega,m.phi,m.phi_latch,
         m.f,m.decoder,m.device,m.zone,m.progress,m.length,m.stop,ural1_control(&m),
         m.magnetic.writable,ticks,changes,event.output,event.value,event.listing,
         event.address,event.instruction,event.result,event.accumulator,event.decimal,

@@ -64,12 +64,31 @@ static void vector(FILE *out, const uint64_t *v, unsigned count)
     fputc(']', out);
 }
 
-static struct ural1_event traced_tact(FILE *out, struct ural1 *m, const struct counts *n)
+static void log_lamps(FILE *out, const struct ural1 *m, const struct ural1_lamps *l,
+                      uint64_t tact)
+{
+    fprintf(out, "{\"tact\":%" PRIu64 ",\"pc\":%u,\"total\":%" PRIu64
+            ",\"omega\":%" PRIu64 ",\"phi\":%" PRIu64 ",\"decoder\":",
+            tact, m->origin, l->total, l->omega, l->phi);
+    vector(out, l->decoder, 5);
+    fputs(",\"counter\":", out);
+    vector(out, l->counter, 11);
+    fputs(",\"command\":", out);
+    vector(out, l->command, 18);
+    fputs(",\"s\":", out);
+    vector(out, l->s, 37);
+    fputs(",\"r\":", out);
+    vector(out, l->r, 36);
+    fputs("}\n", out);
+}
+
+static struct ural1_event traced_tact(FILE *out, struct ural1 *m, const struct counts *n,
+                                      struct ural1_lamps *lamps)
 {
     struct ural1_arithmetic t;
     uint64_t s = m->s, r = m->r;
     unsigned extra = m->extra;
-    struct ural1_event event = ural1_tact_trace(m, &t);
+    struct ural1_event event = ural1_tact_lamps(m, &t, lamps);
     if (!t.op)
         return event;
     fprintf(out, "{\"tact\":%" PRIu64 ",\"instruction\":%" PRIu64
@@ -226,7 +245,7 @@ int main(int argc, char **argv)
     };
     uint64_t budget = 0;
     const char *path = NULL, *mount = NULL, *drum = NULL, *output = NULL;
-    const char *checks = NULL, *arithmetic = NULL, *transfers = NULL;
+    const char *checks = NULL, *arithmetic = NULL, *transfers = NULL, *exposure = NULL;
     uint64_t cell = URAL1_CELL_NS, start = 0, line = URAL1_LINE_NS;
     uint32_t lag[2] = {URAL1_PUNCHED_LAG_NS, URAL1_MAGNETIC_LAG_NS};
     uint32_t coast[2] = {URAL1_COAST_CELLS, URAL1_COAST_CELLS};
@@ -293,6 +312,8 @@ int main(int argc, char **argv)
             elapsed = true;
         } else if (!strcmp(arg, "--transfers") && !transfers && i+1 < argc) {
             transfers = argv[++i];
+        } else if (!strcmp(arg, "--lamps") && !exposure && i+1 < argc) {
+            exposure = argv[++i];
         } else if (!strcmp(arg, "--checkpoints") && !checks && i+1 < argc) {
             checks = argv[++i];
         } else if (!strcmp(arg, "--arithmetic") && !arithmetic && i+1 < argc) {
@@ -311,7 +332,8 @@ int main(int argc, char **argv)
         !ural1_set_tape_motion(&machine, true, lag[1], coast[1]))
         goto usage;
     /* Every output needs its own file. The two inputs may be the same. */
-    const char *files[] = {path, mount, drum, output, checks, arithmetic, transfers};
+    const char *files[] = {path, mount, drum, output, checks, arithmetic, transfers,
+                           exposure};
     for (unsigned i = 2; i < sizeof files / sizeof *files; ++i)
         for (unsigned j = 0; j < i; ++j)
             if (aliases(files[i], files[j]))
@@ -340,36 +362,32 @@ int main(int argc, char **argv)
             return 1;
         }
     }
-    FILE *log = checks ? fopen(checks, "w") : NULL;
-    if (checks && !log) {
-        perror(checks);
-        return 1;
+    enum { CHECKS, ARITHMETIC, TRANSFERS, LAMPS, LOGS };
+    const char *names[LOGS] = {checks, arithmetic, transfers, exposure};
+    FILE *logs[LOGS] = {NULL};
+    for (unsigned i = 0; i < LOGS; ++i) {
+        if (names[i] && !(logs[i] = fopen(names[i], "w"))) {
+            perror(names[i]);
+            while (i--)
+                if (logs[i])
+                    fclose(logs[i]);
+            return 1;
+        }
     }
-    FILE *detail = arithmetic ? fopen(arithmetic, "w") : NULL;
-    if (arithmetic && !detail) {
-        if (log)
-            fclose(log);
-        perror(arithmetic);
-        return 1;
-    }
-    FILE *moves = transfers ? fopen(transfers, "w") : NULL;
-    if (transfers && !moves) {
-        if (log)
-            fclose(log);
-        if (detail)
-            fclose(detail);
-        perror(transfers);
-        return 1;
-    }
+    FILE *log = logs[CHECKS], *moves = logs[TRANSFERS];
     struct counts n = {0};
     /* Stream even a large printer roll without storing it in memory. */
     if (summary)
         fputs("{\"printer\":[", stdout);
     while (n.tacts < budget && !machine.stop) {
         enum ural1_device device = machine.device;
-        struct ural1_event event = detail ? traced_tact(detail, &machine, &n)
-                                          : ural1_tact(&machine);
+        struct ural1_lamps lit = {0}, *lamps = logs[LAMPS] ? &lit : NULL;
+        struct ural1_event event = logs[ARITHMETIC]
+            ? traced_tact(logs[ARITHMETIC], &machine, &n, lamps)
+            : ural1_tact_lamps(&machine, NULL, lamps);
         ++n.tacts;
+        if (lamps)
+            log_lamps(logs[LAMPS], &machine, lamps, n.tacts);
         n.instructions += event.done;
         n.magnetic_reads += event.done && device == URAL1_PLAY;
         if (moves && event.done && device)
@@ -398,33 +416,18 @@ int main(int argc, char **argv)
         fputs("],", stdout);
         state(stdout, &machine, &n, true, elapsed);
     }
-    if (moves) {
-        bool ok = !ferror(moves);
-        if (fclose(moves) || !ok) {
-            perror(transfers);
-            if (log)
-                fclose(log);
-            if (detail)
-                fclose(detail);
-            return 1;
+    bool failed = false;
+    for (unsigned i = 0; i < LOGS; ++i) {
+        if (!logs[i])
+            continue;
+        bool ok = !ferror(logs[i]);
+        if (fclose(logs[i]) || !ok) {
+            perror(names[i]);
+            failed = true;
         }
     }
-    if (detail) {
-        bool ok = !ferror(detail);
-        if (fclose(detail) || !ok) {
-            perror(arithmetic);
-            if (log)
-                fclose(log);
-            return 1;
-        }
-    }
-    if (log) {
-        bool ok = !ferror(log);
-        if (fclose(log) || !ok) {
-            perror(checks);
-            return 1;
-        }
-    }
+    if (failed)
+        return 1;
     if (drum && !dump_drum(&machine, drum)) {
         perror(drum);
         return 1;
@@ -440,6 +443,6 @@ usage:
           "[--resume-at OCTAL]... [--dump-drum PATH] [--summary] [--arithmetic PATH] "
           "[--checkpoints PATH [--checkpoint-at OCTAL]...] [--cell-time NS] "
           "[--tape-start NS] [--line-time NS] [--tape-lag PUNCHED,MAGNETIC] "
-          "[--tape-coast PUNCHED,MAGNETIC] [--elapsed] [--transfers PATH]\n", stderr);
+          "[--tape-coast PUNCHED,MAGNETIC] [--elapsed] [--transfers PATH] [--lamps PATH]\n", stderr);
     return 2;
 }

@@ -1078,9 +1078,10 @@ struct ural1_event ural1_tact_trace(struct ural1 *m, struct ural1_arithmetic *tr
             ++m->print_count;
         break;
     }
-    m->phi_lamp |= m->phi;
+    /* 07 comes here only at the end of tact four, as the circuit asks even
+       for phi from tact one (B450 p. 171). */
     if (m->phi && m->response != URAL1_BLOCK)
-        skip = true;
+        skip = m->phi_latch = true;
 finish:
     if (m->repeat)
         next = m->origin;
@@ -1103,6 +1104,249 @@ finish:
     return event;
 }
 
+/* Panel lamps. Times are us from the start of a tact. A working pulse acts
+   at the trailing edge of its C120 pulse (T14 fig. 7.2). */
+enum {
+    I1 = 148, I2 = 298, I3 = 9568, I4 = 9758, I5 = 9948, TACT_US = 10000,
+    SLOT = 190, SLOT3 = 448 /* the first C120 pulse after I2 */
+};
+
+/* One register on the panel, from what it showed last. */
+struct shown {
+    uint64_t *lamps, value;
+    unsigned count, since;
+};
+
+static void expose(uint64_t *lamps, unsigned count, uint64_t value, uint64_t time)
+{
+    for (unsigned i = 0; i < count; ++i)
+        if (value >> i & 1)
+            lamps[i] += time;
+}
+
+static void show(struct shown *x, unsigned time, uint64_t value)
+{
+    expose(x->lamps, x->count, x->value, time - x->since);
+    x->since = time;
+    x->value = value;
+}
+
+/* The C120 pulse that takes a group of nine bits from a drum zone. */
+static unsigned group_time(unsigned address, unsigned zone)
+{
+    return c120_end(pulse_time(512 * zone + 512 - ((address & 01777) >> 1))) / 1000;
+}
+
+/* T139-140 pp. 127-128. Shift pulse 0-35 of 05, 06, 12, 13 and 14. Nine
+   follow each group of the operand. */
+static unsigned burst_time(unsigned address, unsigned pulse)
+{
+    return group_time(address, pulse / 9) + pulse % 9 * SLOT;
+}
+
+/* A word from the drum enters the clear R in four groups. */
+static void show_read(struct shown *r, uint64_t word, uint32_t command)
+{
+    uint64_t sum = 0;
+    show(r, r->since < I1 ? I1 : r->since, 0);
+    for (unsigned zone = 0; zone < 4; ++zone) {
+        sum |= recorded_group(word, command & 04000, command & 03777, zone);
+        show(r, group_time(command, zone), sum);
+    }
+}
+
+/* S and R while a command runs. The caller sets the final values at I5. */
+static void show_registers(const struct ural1 *old, const struct ural1 *m,
+                           const struct ural1_arithmetic *t,
+                           struct shown *s, struct shown *r)
+{
+    unsigned op = old->command >> 12 & 037, address = old->command & 03777;
+    uint64_t x = drum_word(old, old->command & 04000, address);
+    uint64_t word;
+    switch (op) {
+    case 002: case 037:
+        show(s, I1, 0);
+        /* fall through */
+    case 001: case 003: case 026: /* T127 p. 117 */
+        show_read(r, x, old->command);
+        show(s, I3, m->s);
+        break;
+    case 004: /* figs. 8.16, 8.17 */
+        word = digits_of(old);
+        show(r, I1, word);
+        show(r, I2, 0);
+        show(s, I2, word);
+        show_read(r, x, old->command);
+        show(s, I3, m->s);
+        break;
+    case 005: case 006: /* T139-141 pp. 127-129 */
+        word = (old->r & MAG) | (old->r_sign ? SIGN : 0);
+        if (op == 006) {
+            word = digits_of(old);
+            show(r, I1, word);
+            show(s, I2, 0);
+        }
+        for (unsigned i = 1; i <= 35; ++i) {
+            show(r, burst_time(address, i), word >> i);
+            show(s, burst_time(address, i), t->product.partials[i-1] >> 6);
+        }
+        show(r, I4, 0);
+        if (t->product.unrounded >> 42)
+            show(s, I4, m->s);
+        break;
+    case 007: /* T142-151 pp. 130-138 */
+        if (!old->phase) {
+            show_read(r, x, old->command);
+            show(s, I3, m->s);
+        } else if (old->phase < 3) {
+            for (unsigned i = 0; i < 18; ++i)
+                show(s, SLOT3 + 2 * i * SLOT, t->division.remainders[i]);
+        } else {
+            show(r, I1, 0);
+            for (unsigned i = 1; i <= 36; ++i)
+                show(s, SLOT3 + (i - 1) * SLOT,
+                     (old->s << i | old->quotient >> (36 - i)) & MAIN);
+        }
+        break;
+    case 010: /* figs. 8.16, 8.17 */
+        show(r, I3, m->r);
+        show(s, I4, m->s);
+        break;
+    case 011: { /* T157-158 pp. 142-143 */
+        unsigned shift = (direct(old->s) >> 18) & 077;
+        word = operand_r(old);
+        show(s, I2, word);
+        for (unsigned i = 1; i <= shift && i <= 36; ++i) {
+            show(s, SLOT3 + (i - 1) * SLOT, (word << i) & MAIN);
+            show(r, SLOT3 + (i - 1) * SLOT, word >> i);
+        }
+        if (!(old->s >> 36))
+            show(r, I4, m->r);
+        break;
+    }
+    case 012: case 013: case 014: /* figs. 8.15-8.17, 8.24 */
+        word = operand_s(old);
+        show(r, I1, word);
+        show(s, I2, word);
+        for (unsigned i = 1; i <= 36; ++i)
+            show(s, burst_time(address, i - 1), (word << i | m->r >> (36 - i)) & MAIN);
+        show(r, I3, 0);
+        show(r, I4, m->r);
+        break;
+    case 015: /* T166-167, figs. 8.15-8.17 */
+        show(r, I1, 0);
+        if (!old->phase) {
+            show(r, I2, digits_of(old));
+            word = old->s;
+            for (unsigned i = 0; i < 35 && word != m->s; ++i) {
+                word = excess(old->s) ? m->s : (word << 1 & MAIN) | word >> 36;
+                show(s, SLOT3 + i * SLOT, word);
+            }
+            show(r, I3, m->r);
+        } else {
+            show(r, I4, m->r);
+            show(s, I4, 0);
+        }
+        break;
+    case 017: /* T129 p. 119 */
+        show_read(r, x, old->command);
+        break;
+    case 020: /* T129 p. 119 */
+        show(s, I1, 0);
+        show(r, I1, 0);
+        show(r, I2, m->r);
+        show(s, I3, m->s);
+        break;
+    }
+}
+
+/* The command counter between tacts. While the machine runs it is already one
+   ahead of the command in the register (fig. 12.10 at B459). */
+static unsigned counter(const struct ural1 *m)
+{
+    bool same = m->idle || m->device || m->repeat || (m->phase && m->decoder == 030);
+    return (m->pc + !same) & 03777;
+}
+
+static void expose_tact(const struct ural1 *old, const struct ural1 *m,
+                        const struct ural1_arithmetic *t, struct ural1_lamps *lamps)
+{
+    unsigned op = old->command >> 12 & 037;
+    bool second = old->phase && old->decoder == 030;
+    bool runs = !old->idle && !old->device && !second && old->print_mode != 1;
+    struct shown s = {lamps->s, old->s, 37, 0}, r = {lamps->r, old->r, 36, 0};
+    struct shown command = {lamps->command, old->command, 18, 0};
+    struct shown pc = {lamps->counter, counter(old), 11, 0};
+    struct shown omega = {&lamps->omega, old->omega, 1, 0};
+    /* I1 already took phi away in the idle tact of a skip (fig. 12.16). */
+    bool gone = !old->decoder && old->response != URAL1_STOP;
+    struct shown phi = {&lamps->phi, old->phi && !gone, 1, 0};
+
+    /* Time beyond the tact: a wait for the printer or the tape. */
+    uint64_t wait = (m->elapsed - old->elapsed) / 1000;
+    wait = wait > TACT_US ? wait - TACT_US : 0;
+    expose(s.lamps, s.count, s.value, wait);
+    expose(r.lamps, r.count, r.value, wait);
+    expose(command.lamps, command.count, command.value, wait);
+    expose(pc.lamps, pc.count, pc.value, wait);
+    expose(omega.lamps, 1, omega.value, wait);
+    expose(lamps->decoder, 5, m->decoder, wait + TACT_US);
+    lamps->total += wait + TACT_US;
+
+    if (runs)
+        show_registers(old, m, t, &s, &r);
+    show(&s, I5, m->s);
+    show(&r, I5, m->r);
+
+    /* Fig. 12.10 at B459, B313 p. 166. A stop keeps the counter. */
+    if ((runs && (op == 021 || op == 022 || op == 024)) || (old->device && !m->device))
+        show(&pc, I1, m->pc);
+    show(&pc, I4, m->stop ? pc.value : counter(m));
+
+    /* Fig. 12.10. Held in 07 and 15 (B321-322 pp. 178-180), before the second
+       tact of 30 (B443 p. 177) and during a transfer. */
+    bool held = old->hold_command || second || (m->phase && m->decoder != 030) ||
+                (old->device && m->device);
+    if (!held)
+        show(&command, I2, 0);
+    show(&command, I3, m->command);
+
+    /* Fig. 8.9 at T76. These commands clear omega: 01-07, 10-17, 20, 26.
+       The model also lets 37 set it. */
+    if (runs && !old->phase && (UINT32_C(0x8041fffe) >> op & 1))
+        show(&omega, I1, 0);
+    show(&omega, I5, m->omega);
+
+    /* Fig. 8.9 at T76, T142 p. 130, T149 p. 136, B450 p. 171. */
+    bool dividing = runs && op == 007;
+    bool kept = (dividing && old->phase) || old->print_mode == 1 ||
+                (old->idle && old->response == URAL1_STOP);
+    if (!kept)
+        show(&phi, I1, 0);
+    if (dividing && !old->phase)
+        show(&phi, I2, old->s >> 36);
+    if (runs)
+        show(&phi, dividing && old->phase == 3 ? I4 : I5, m->phi);
+
+    struct shown *all[] = {&s, &r, &command, &pc, &omega, &phi};
+    for (unsigned i = 0; i < sizeof all / sizeof *all; ++i)
+        show(all[i], TACT_US, 0);
+}
+
+struct ural1_event ural1_tact_lamps(struct ural1 *m, struct ural1_arithmetic *trace,
+                                    struct ural1_lamps *lamps)
+{
+    if (!lamps || m->stop)
+        return ural1_tact_trace(m, trace);
+    struct ural1 old = *m;
+    struct ural1_arithmetic own;
+    if (!trace)
+        trace = &own;
+    struct ural1_event event = ural1_tact_trace(m, trace);
+    expose_tact(&old, m, trace, lamps);
+    return event;
+}
+
 void ural1_reset(struct ural1 *m)
 {
     m->pc = m->f = m->phase = m->decoder = 0;
@@ -1116,7 +1360,7 @@ void ural1_reset(struct ural1 *m)
 
 void ural1_clear_phi(struct ural1 *m)
 {
-    m->phi_lamp = false;
+    m->phi_latch = false;
 }
 
 void ural1_pause(struct ural1 *m)
@@ -1171,13 +1415,18 @@ struct ural1_event ural1_print(struct ural1 *m)
 
 struct ural1_event ural1_step(struct ural1 *m)
 {
+    return ural1_step_lamps(m, NULL);
+}
+
+struct ural1_event ural1_step_lamps(struct ural1 *m, struct ural1_lamps *lamps)
+{
     struct ural1_event e = {0};
     if (m->device || (!m->idle && !m->phase && m->print_mode != 1 &&
                       ((m->command >> 12) & 037) == 031))
         return e;
     ural1_resume(m);
     do {
-        e = ural1_tact(m);
+        e = ural1_tact_lamps(m, NULL, lamps);
     } while (!m->stop && !m->split && !e.done && !m->idle);
     ural1_pause(m);
     return e;
