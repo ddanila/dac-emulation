@@ -131,7 +131,7 @@ is claimed by these tests.
 reset/instance isolation, snapshots retaining live observers, budget precision,
 read-only probes, malformed requests, incomplete traces and deliberate comparison
 mismatches. `make test-runtime-sanitize` checks the shared C boundary with ASan
-and UBSan. Native CI runs these on Linux and macOS; existing WASM tests guard
+and UBSan. Native CI runs these on Linux; existing WASM tests guard
 browser API, replay-related behavior and same-build snapshots.
 
 A plain 1715 must be a separate profile with its actual firmware regions, memory

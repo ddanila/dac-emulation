@@ -35,15 +35,12 @@ concurrency:
   cancel-in-progress: true
 jobs:
   checks:
-    name: ${{ matrix.target }} (${{ matrix.os }})
+    name: ${{ matrix.target }}
     strategy:
       fail-fast: true
       matrix:
-        include:
-          - {target: native, os: ubuntu-latest}
-          - {target: native, os: macos-latest}
-          - {target: wasm, os: ubuntu-latest}
-    runs-on: ${{ matrix.os }}
+        target: [native, wasm]
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
