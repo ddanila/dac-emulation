@@ -30,6 +30,11 @@ enum {
   ISKRA_EV_LOOKUP = 1u<<20, ISKRA_EV_IO_CALL = 1u<<21,
   ISKRA_EV_IO_REPLY = 1u<<22, ISKRA_EV_RETIRE = 1u<<23
 };
+/* 4 KiB P1 boards kept in a state. A harness that copies states and needs
+ * fewer may define a smaller number. */
+#ifndef ISKRA_RAM_BOARDS
+#define ISKRA_RAM_BOARDS 16
+#endif
 /* Unverified board options. All zero preserves the evidence-only run. */
 typedef enum { ISKRA_READ_STOP, ISKRA_READ_IDLE, ISKRA_READ_PLUS } iskra_read_trial;
 typedef enum {
@@ -54,7 +59,9 @@ typedef struct {
   bool subtract, fields, indexed_rom, peripheral, retire;
   bool probe_unlisted; /* allow raw decode under strict retirement guards */
   bool probe_common; /* open decoder outputs, common clocks only */
-  bool decimal, expansion; /* digit serial trial and second P1 bank */
+  bool decimal; /* digit serial trial */
+  /* Installed 4 KiB P1 boards from address 0 up. 0 is the single stock board. */
+  uint8_t boards;
   bool empty_expansion; /* released data pins and timeout outside local RAM */
 } iskra_experiment;
 
@@ -78,7 +85,7 @@ typedef struct {
 
 typedef struct {
   iskra_decimal bcd;
-  uint8_t second_bank; /* 4 KiB bank number, 0..1 on stock configurations */
+  uint8_t board; /* board of the current call, address lines 12..15 */
   iskra_io_port io;
   uint8_t saved_ap, page_operand;
   iskra_byte index_n;
@@ -105,7 +112,7 @@ typedef struct {
   iskra_level upper_n, wide_n;
   bool memory_ready, cpu_call, call_withdrawn, read_unrouted;
   iskra_memory_bus memory;
-  iskra_ram ram, expansion; /* Last so half-cycles skip the arrays. */
+  iskra_ram ram[ISKRA_RAM_BOARDS]; /* Last so half-cycles skip the arrays. */
 } iskra_state;
 
 typedef struct {

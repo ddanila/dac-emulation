@@ -225,8 +225,9 @@ The circuit boot profile enables the decimal experiment. Setting
 transaction. Each byte takes two P1 reads, two low-slice P3 operations
 with decimal correction and a P1 write. Invalid digits and unknown
 operands stop execution. The number of edges is provisional.
-`experiment.expansion` maps a separate 4 KiB P1 array at 1000–1FFF.
-Expansion defaults off.
+`experiment.boards` is the number of installed 4 KiB P1 arrays, up to
+sixteen, placed from address 0 upwards. Address lines 12–15 choose one.
+The default is the single stock board.
 
 The interpreter and circuit boot profile accept six inferred encodings
 (33, 37, 38, 39, 3D, 3E). The decoder uses П4 D3 pin 5 for subtraction.

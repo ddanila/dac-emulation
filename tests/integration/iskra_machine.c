@@ -22,25 +22,25 @@ static void memory_test(iskra_machine *m) {
   assert(!iskra_memory_release(bus) && !iskra_memory_begin(bus,req));
   assert(iskra_machine_tick(m)==ISKRA_MEMORY_WAIT && m->state.edges==0);
   iskra_state pending = iskra_machine_save(m);
-  assert(iskra_memory_answer(bus,&m->state.ram));
-  assert(!iskra_memory_answer(bus,&m->state.ram));
-  assert(m->state.ram.cells[1][128].data==0x8001);
+  assert(iskra_memory_answer(bus,m->state.ram));
+  assert(!iskra_memory_answer(bus,m->state.ram));
+  assert(m->state.ram[0].cells[1][128].data==0x8001);
   assert(iskra_machine_load(m,&pending));
-  assert(!m->state.ram.cells[1][128].known);
-  assert(iskra_memory_answer(bus,&m->state.ram) && iskra_memory_release(bus));
+  assert(!m->state.ram[0].cells[1][128].known);
+  assert(iskra_memory_answer(bus,m->state.ram) && iskra_memory_release(bus));
   req.upper=true;
   req.wide=false;
   req.data=(iskra_word){0x47,0xff};
-  assert(iskra_memory_begin(bus,req) && iskra_memory_answer(bus,&m->state.ram));
+  assert(iskra_memory_begin(bus,req) && iskra_memory_answer(bus,m->state.ram));
   iskra_machine_reset(m,true);
   assert(!bus->pending);
   iskra_machine_reset(m,false);
   req.wide=true;
   req.write=false;
-  assert(iskra_memory_begin(bus,req) && iskra_memory_answer(bus,&m->state.ram));
+  assert(iskra_memory_begin(bus,req) && iskra_memory_answer(bus,m->state.ram));
   assert(bus->response.known==0xffff && bus->response.data==0x4780);
   iskra_machine_power(m);
-  assert(!m->state.ram.cells[1][128].known);
+  assert(!m->state.ram[0].cells[1][128].known);
 }
 
 static void datapath_test(void) {
@@ -91,13 +91,13 @@ static void cpu_memory_test(iskra_machine *m) {
       s->amp_high_n.value ^= 4;
       assert(iskra_machine_tick(m)==ISKRA_MEMORY_WAIT && s->edges==held.edges);
       iskra_machine_reset(m,true);
-      assert(!s->cpu_call && !s->memory.pending && !s->ram.cells[bank][128].known);
+      assert(!s->cpu_call && !s->memory.pending && !s->ram[0].cells[bank][128].known);
       assert(iskra_machine_load(m,&held));
       s->memory_ready=true;
       s->amp_high_n.value ^= 4;
       assert(iskra_machine_tick(m)==ISKRA_PROGRESS && s->events==ISKRA_EV_ANSWER);
-      assert(s->ram.cells[bank][128].known==(lane==2 ? 0xffef : lane ? 0xef00 : 0xef));
-      assert(!s->ram.cells[!bank][128].known);
+      assert(s->ram[0].cells[bank][128].known==(lane==2 ? 0xffef : lane ? 0xef00 : 0xef));
+      assert(!s->ram[0].cells[!bank][128].known);
       s->amp_high_n.value ^= 4;
       iskra_state answered=iskra_machine_save(m);
       for (int replay=0; replay<2; ++replay) {
@@ -439,13 +439,13 @@ static void circuit_test(void) {
   for (unsigned i=0;i<4;i++) {
     iskra_memory_bus bus={0};
     iskra_memory_request w={.write=true,.wide=true,.data={0x1234,65535}};
-    assert(iskra_memory_begin(&bus,w) && iskra_memory_answer(&bus,&m.state.ram));
+    assert(iskra_memory_begin(&bus,w) && iskra_memory_answer(&bus,m.state.ram));
     assert(iskra_memory_release(&bus));
     w.wide=false; w.upper=i>=2; w.field=1+i%2; w.data.data=255;
-    assert(iskra_memory_begin(&bus,w) && iskra_memory_answer(&bus,&m.state.ram));
+    assert(iskra_memory_begin(&bus,w) && iskra_memory_answer(&bus,m.state.ram));
     assert(iskra_memory_release(&bus));
     assert(iskra_memory_begin(&bus,(iskra_memory_request){.wide=true}));
-    assert(iskra_memory_answer(&bus,&m.state.ram));
+    assert(iskra_memory_answer(&bus,m.state.ram));
     assert(bus.response.data==(0x1234|(15<<(4*i))) && bus.response.known==65535);
   }
 }
@@ -464,14 +464,14 @@ static void library_test(void) {
     for (int src=0;src<2;src++) {
       iskra_memory_request w={.address=src ? (reg ? 7 : 11) : 0,.upper=src,
         .write=true,.data={src ? b : a,255}};
-      assert(iskra_memory_begin(&bus,w) && iskra_memory_answer(&bus,&m.state.ram));
+      assert(iskra_memory_begin(&bus,w) && iskra_memory_answer(&bus,m.state.ram));
       assert(iskra_memory_release(&bus));
     }
     assert(iskra_machine_run(&m,100,1)==ISKRA_BREAK);
     int val=sub ? a-b-extra : a+b+extra;
     int dec=(val+100)%100;
     assert(iskra_memory_begin(&bus,(iskra_memory_request){0}));
-    assert(iskra_memory_answer(&bus,&m.state.ram));
+    assert(iskra_memory_answer(&bus,m.state.ram));
     assert(bus.response.data==16*(dec/10)+dec%10 && bus.response.known==255);
     assert(m.state.regs.w1==1+(sub ? val>=0 : val>=10));
     assert(m.state.regs.w2==1+(sub && val>=0));
@@ -480,33 +480,43 @@ static void library_test(void) {
   assert(iskra_machine_run(&m,100,1)==ISKRA_UNKNOWN_INPUT);
   /* A bad final source byte must not allow earlier destination writes. */
   iskra_machine_power(&m);
-  for(unsigned i=0;i<12;i++) m.state.ram.cells[0][i]=(iskra_word){0,65535};
-  m.state.ram.cells[0][8].data=128; /* logical 01 */
-  m.state.ram.cells[0][11].data=0xff00;
+  for(unsigned i=0;i<12;i++) m.state.ram[0].cells[0][i]=(iskra_word){0,65535};
+  m.state.ram[0].cells[0][8].data=128; /* logical 01 */
+  m.state.ram[0].cells[0][11].data=0xff00;
   assert(iskra_machine_run(&m,500,1)==ISKRA_NEED_ALU);
-  assert(!m.state.ram.cells[0][0].data && !m.state.bcd.phase);
+  assert(!m.state.ram[0].cells[0][0].data && !m.state.bcd.phase);
   /* A restored transaction still checks its live RAM response. */
   iskra_machine_power(&m);
   m.state.memory_ready=false;
-  for(unsigned i=0;i<12;i++) m.state.ram.cells[0][i]=(iskra_word){0,65535};
+  for(unsigned i=0;i<12;i++) m.state.ram[0].cells[0][i]=(iskra_word){0,65535};
   assert(iskra_machine_run(&m,100,1)==ISKRA_MEMORY_WAIT);
   iskra_state saved=iskra_machine_save(&m);
   assert(saved.bcd.phase==1 && iskra_machine_load(&m,&saved));
-  m.state.ram.cells[0][0].data=255;
+  m.state.ram[0].cells[0][0].data=255;
   m.state.memory_ready=true;
   assert(iskra_machine_run(&m,100,1)==ISKRA_NEED_ALU);
   saved.experiment.decimal=false;
   assert(!iskra_machine_load(&m,&saved));
-  /* Point R0 to offset 0, select page 10, write and read back 5A.
-   * The same address in the base bank remains unknown. */
-  static const uint8_t image[ISKRA_ROM_SIZE]={0xf0,0x23,0x10,0x3f,0x23,0x5a,0xf8,0xb8};
-  for (int bank=0;bank<2;bank++) {
-    p.experiment.expansion=bank;
+  /* Point R0 to offset 0, select a page, write and read back 5A. Only the
+   * addressed board changes, and a missing one reads as released lines. */
+  static uint8_t image[ISKRA_ROM_SIZE]={0xf0,0x23,0,0x3f,0x23,0x5a,0xf8,0xb8};
+  for (unsigned boards=0;boards<=ISKRA_RAM_BOARDS;boards++)
+  for (unsigned at=0;at<16;at++) {
+    p.experiment.boards=boards;
+    image[2]=16*at;
+    bool present=at<(boards ? boards : 1);
     assert(iskra_machine_init(&m,image,sizeof image,p));
     assert(iskra_machine_run(&m,500,8)==ISKRA_BREAK);
-    assert(m.state.regs.rgcm.value==(bank ? 0xa5 : 255));
-    assert(!m.state.ram.cells[0][0].known);
+    assert(m.state.regs.rgcm.value==(present ? 0xa5 : 255));
+    for (unsigned i=0;i<ISKRA_RAM_BOARDS;i++)
+      assert(!!m.state.ram[i].cells[0][0].known==(present && i==at));
   }
+  saved=iskra_machine_save(&m);
+  assert(iskra_machine_load(&m,&saved));
+  saved.experiment.boards--;
+  assert(!iskra_machine_load(&m,&saved));
+  p.experiment.boards=ISKRA_RAM_BOARDS+1;
+  assert(!iskra_machine_init(&m,image,sizeof image,p));
 }
 
 static void unlisted_test(void) {

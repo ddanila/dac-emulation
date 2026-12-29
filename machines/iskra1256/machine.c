@@ -17,13 +17,19 @@ static bool store_accumulator(iskra_state *next, const iskra_state *old) {
   return true;
 }
 
+/* Address lines 12..15 choose the board. The pins carry them inverted. */
+static unsigned board_of(iskra_word pins_n) { return (pins_n.data ^ 0xffff) >> 12; }
+static bool installed(iskra_experiment e, unsigned board) {
+  return board < (e.boards ? e.boards : 1u);
+}
+
 static void entry(iskra_machine *m, bool key) {
   iskra_start(&m->state.seq, key, m->profile.x1_30_low);
   m->state.seq.usp_valid = true; /* P6 D31.2 clear */
   m->state.timer = (iskra_timing){0};
   m->state.events = 0;
   m->state.bcd = (iskra_decimal){0};
-  m->state.second_bank = false;
+  m->state.board = 0;
   m->state.io=(iskra_io_port){0};
   m->state.saved_ap=m->state.page_operand=0;
   m->state.index_n=(iskra_byte){0};
@@ -56,6 +62,7 @@ bool iskra_machine_init(iskra_machine *m, const uint8_t *rom, size_t size, iskra
       (profile.experiment.probe_common && (!profile.experiment.probe_unlisted || !profile.experiment.writeback)) ||
       (profile.experiment.probe_unlisted && (!profile.strict_data || !profile.experiment.retire)) ||
       (profile.experiment.read_w && profile.experiment.read != ISKRA_READ_PLUS) ||
+      profile.experiment.boards > ISKRA_RAM_BOARDS ||
       (profile.experiment.empty_expansion && !profile.experiment.writeback) ||
       (profile.experiment.writeback && (!profile.experiment.local_cpu_byte ||
         !profile.experiment.group_k || !profile.experiment.read)) ||
@@ -116,8 +123,8 @@ bool iskra_machine_load(iskra_machine *m, const iskra_state *s) {
       s->experiment.peripheral != e.peripheral ||
       s->experiment.probe_common != e.probe_common ||
       s->experiment.probe_unlisted != e.probe_unlisted ||
-      s->experiment.expansion != e.expansion || s->experiment.decimal != e.decimal ||
-      s->second_bank > (e.expansion ? 1 : 0) ||
+      s->experiment.boards != e.boards || s->experiment.decimal != e.decimal ||
+      !installed(e,s->board) ||
       (s->bcd.phase && (!e.decimal || s->bcd.phase>5 || s->bcd.dst>7 ||
         s->bcd.src<8 || s->bcd.src>23 || s->cpu_call || s->io.pending)) ||
       (s->io.pending && (!e.peripheral || s->cpu_call || s->reset)) ||
@@ -273,9 +280,8 @@ iskra_memory_controls iskra_machine_memory_controls(const iskra_state *s) {
   if (s->rso_enable == ISKRA_X) pulls = 0;
   p.resolved_n = iskra_resolve_pins(source, p.drive, pulls, 0);
   bool mixed = s->experiment.local_cpu_byte && (s->amp_high_n.known || s->upper_n || s->wide_n);
-  unsigned range_mask=s->experiment.expansion ? 0xe000 : 0xf000;
   p.eligible = !mixed && p.write && p.wide_n == ISKRA_HIGH && p.resolved_n.known == 0xffff &&
-               (p.resolved_n.data & range_mask)==range_mask;
+               installed(s->experiment,board_of(p.resolved_n));
   return p;
 }
 
@@ -286,7 +292,7 @@ static bool start_call(iskra_state *s) {
   if (!p.write || !p.wide_n) return false;
   if (s->experiment.local_cpu_byte && !p.eligible) {
     if (!s->experiment.empty_expansion || p.resolved_n.known != 65535 ||
-        (p.resolved_n.data & 0xf000) == 0xf000 || s->amp_high_n.known ||
+        installed(s->experiment,board_of(p.resolved_n)) || s->amp_high_n.known ||
         s->upper_n || s->wide_n) return false;
     /* Optional missing-board timeout. Never alias high addresses onto P1. */
     if (p.write == ISKRA_LOW) {
@@ -299,7 +305,7 @@ static bool start_call(iskra_state *s) {
     return true;
   }
   unsigned address;
-  s->second_bank=false;
+  s->board = 0;
   iskra_level upper = s->upper_n;
   if (s->amp_high_n.known || upper) {
     /* Legacy settled word-coordinate fixture. Never mix a partial
@@ -311,7 +317,7 @@ static bool start_call(iskra_state *s) {
     if (!p.eligible) return false;
     upper = (p.resolved_n.data & 1) ? ISKRA_HIGH : ISKRA_LOW;
     address = (p.resolved_n.data ^ 0xffff) >> 1;
-    s->second_bank = address>>11;
+    s->board = address>>11;
     address &= 2047;
   }
   iskra_word raw = iskra_p2_output(s->p2);
@@ -338,7 +344,7 @@ static iskra_result service_call(iskra_state *s) {
   iskra_memory_bus *bus = &s->memory;
   if (!bus->answered) {
     if (!s->memory_ready) return ISKRA_MEMORY_WAIT;
-    if (!iskra_memory_answer(bus, s->second_bank ? &s->expansion : &s->ram)) return ISKRA_NEED_MEMORY_CONTROL;
+    if (!iskra_memory_answer(bus, &s->ram[s->board])) return ISKRA_NEED_MEMORY_CONTROL;
     s->events = ISKRA_EV_ANSWER;
   } else if (!s->call_withdrawn) {
     if (!bus->request.write) {
@@ -435,7 +441,7 @@ static iskra_result check_capture(iskra_machine *m, iskra_bus bus) {
       unsigned addr=i+(j ? first : 0);
       iskra_memory_bus port={0};
       iskra_memory_request req={.address=addr/2,.upper=addr&1};
-      if (!iskra_memory_begin(&port,req) || !iskra_memory_answer(&port,&s->ram))
+      if (!iskra_memory_begin(&port,req) || !iskra_memory_answer(&port,s->ram))
         return ISKRA_NEED_MEMORY_CONTROL;
       if (port.response.known!=255) return ISKRA_UNKNOWN_INPUT;
       if ((port.response.data&15)>9 || (port.response.data>>4)>9)
@@ -475,7 +481,7 @@ static iskra_result decimal_edge(iskra_state *s) {
     event=ISKRA_EV_CALL;
   } else if (!s->memory.answered) {
     if (!s->memory_ready) return ISKRA_MEMORY_WAIT;
-    if (!iskra_memory_answer(&s->memory,&s->ram)) return ISKRA_NEED_MEMORY_CONTROL;
+    if (!iskra_memory_answer(&s->memory,s->ram)) return ISKRA_NEED_MEMORY_CONTROL;
     event=ISKRA_EV_ANSWER;
   } else {
     if (d->phase!=5 && s->memory.response.known!=255) return ISKRA_UNKNOWN_INPUT;
@@ -513,7 +519,7 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
     m->state.commands_n = 0x1ff ^ ISKRA_RIO_N;
     m->state.events = 0;
   m->state.bcd = (iskra_decimal){0};
-  m->state.second_bank = false;
+  m->state.board = 0;
     ++m->state.edges;
     return ISKRA_PROGRESS;
   }
@@ -623,7 +629,7 @@ iskra_result iskra_machine_tick(iskra_machine *m) {
           .borrow_or_carry=!!(control&128)};
         /* П3 select 3: RgCM low half on bits 5-8, open inputs below. */
         next.ao_n=(iskra_byte){((255-control)&15)<<4 | 15,255};
-        next.second_bank=false;
+        next.board=0;
       }
       events |= ISKRA_EV_COUNT;
       next.request = false;
