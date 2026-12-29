@@ -373,6 +373,16 @@ static void card_test(void) {
   assert(iskra_functional_step(&m)==ISKRA_F_STEP && m.acc==43);
   card=saved;
   assert(iskra_program_byte(&m,0x2008)==42);
+  /* Dz reaches the upper half, and the last byte is followed by the first. */
+  unsigned upper[]={0xf1,0xf2,0xaf,0xbf,0xdf,0x85,0x9a,0x86,0x9b,0xf5,0xa0,0xb0,0xd0,0x87,0x9c,0xf3};
+  for (unsigned i=0;i<sizeof upper/sizeof *upper;i++) {
+    assert(iskra_unharvard_call(&card,0x700));
+    assert(iskra_unharvard_call(&card,0x700+upper[i]));
+    if (upper[i]==0xf5) assert(card.response==0xb6);
+  }
+  assert(iskra_program_byte(&m,0x3fff)==0xa5 && iskra_program_byte(&m,0x2000)==0xb6);
+  assert(iskra_program_byte(&m,0x3000)==0xc7 && !iskra_program_present(&m,0x3001));
+  card=saved;
   m.pc=0x2000;
   assert(iskra_functional_step(&m)==ISKRA_F_HOLE);
   iskra_functional_init(&m,rom,NULL);

@@ -21,7 +21,7 @@ bool iskra_program_present(const iskra_functional *m, unsigned address) {
   if (address>=0x4000) return false;
   const iskra_unharvard *s=m->card;
   if (s && s->stock) return s->firmware && (!s->present || s->present[address]);
-  if (s && address>=8192) return address<12288 && s->valid[address-8192];
+  if (s && address>=ISKRA_CARD_BASE) return s->valid[address-ISKRA_CARD_BASE];
   return !m->valid || m->valid[address];
 }
 
@@ -29,7 +29,7 @@ uint8_t iskra_program_byte(const iskra_functional *m, unsigned address) {
   if (address>=0x4000) return 0;
   const iskra_unharvard *s=m->card;
   if (s && s->stock) return s->firmware ? s->firmware[address] : 0;
-  if (s && address>=8192) return address<12288 ? s->bytes[address-8192] : 0;
+  if (s && address>=ISKRA_CARD_BASE) return s->bytes[address-ISKRA_CARD_BASE];
   if (s && address>>7==15) return s->response;
   return m->image[address];
 }
