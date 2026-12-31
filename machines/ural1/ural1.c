@@ -1268,19 +1268,30 @@ static unsigned counter(const struct ural1 *m)
     return (m->pc + !same) & 03777;
 }
 
+static struct shown start_lamps(uint64_t *lamps, uint64_t value, unsigned count)
+{
+    struct shown bank;
+    bank.lamps = lamps;
+    bank.value = value;
+    bank.count = count;
+    bank.since = 0;
+    return bank;
+}
+
 static void expose_tact(const struct ural1 *old, const struct ural1 *m,
                         const struct ural1_arithmetic *t, struct ural1_lamps *lamps)
 {
     unsigned op = old->command >> 12 & 037;
     bool second = old->phase && old->decoder == 030;
     bool runs = !old->idle && !old->device && !second && old->print_mode != 1;
-    struct shown s = {lamps->s, old->s, 37, 0}, r = {lamps->r, old->r, 36, 0};
-    struct shown command = {lamps->command, old->command, 18, 0};
-    struct shown pc = {lamps->counter, counter(old), 11, 0};
-    struct shown omega = {&lamps->omega, old->omega, 1, 0};
+    struct shown s = start_lamps(lamps->s, old->s, 37);
+    struct shown r = start_lamps(lamps->r, old->r, 36);
+    struct shown command = start_lamps(lamps->command, old->command, 18);
+    struct shown pc = start_lamps(lamps->counter, counter(old), 11);
+    struct shown omega = start_lamps(&lamps->omega, old->omega, 1);
     /* I1 already took phi away in the idle tact of a skip (fig. 12.16). */
     bool gone = !old->decoder && old->response != URAL1_STOP;
-    struct shown phi = {&lamps->phi, old->phi && !gone, 1, 0};
+    struct shown phi = start_lamps(&lamps->phi, old->phi && !gone, 1);
 
     /* Time beyond the tact: a wait for the printer or the tape. */
     uint64_t wait = (m->elapsed - old->elapsed) / 1000;
@@ -1328,9 +1339,12 @@ static void expose_tact(const struct ural1 *old, const struct ural1 *m,
     if (runs)
         show(&phi, dividing && old->phase == 3 ? I4 : I5, m->phi);
 
-    struct shown *all[] = {&s, &r, &command, &pc, &omega, &phi};
-    for (unsigned i = 0; i < sizeof all / sizeof *all; ++i)
-        show(all[i], TACT_US, 0);
+    show(&s, TACT_US, 0);
+    show(&r, TACT_US, 0);
+    show(&command, TACT_US, 0);
+    show(&pc, TACT_US, 0);
+    show(&omega, TACT_US, 0);
+    show(&phi, TACT_US, 0);
 }
 
 struct ural1_event ural1_tact_lamps(struct ural1 *m, struct ural1_arithmetic *trace,
@@ -1406,11 +1420,12 @@ uint64_t ural1_control(const struct ural1 *m)
 
 struct ural1_event ural1_print(struct ural1 *m)
 {
-    return (struct ural1_event){
-        .output = URAL1_PRINT, .value = output_s(m),
-        .decimal = m->panel_decimal && m->printer_decimal,
-        .perforate = m->perforate
-    };
+    struct ural1_event event = {0};
+    event.output = URAL1_PRINT;
+    event.value = output_s(m);
+    event.decimal = m->panel_decimal && m->printer_decimal;
+    event.perforate = m->perforate;
+    return event;
 }
 
 struct ural1_event ural1_step(struct ural1 *m)
