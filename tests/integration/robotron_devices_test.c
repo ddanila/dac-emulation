@@ -489,6 +489,43 @@ static void display_schedule(void) {
   assert(!m.raster.remaining);
 }
 
+/* Solovyev, INFO 1991/3 p.30. A late field terminator can give a
+ * different intermediate picture even if the final display RAM agrees. */
+static void display_menu_order(void) {
+  for (int early = 0; early < 2; early++) {
+    init();
+    unsigned w, h;
+    const uint8_t geometry[] = {7, 1, 3, 0x70};
+    robotron_output(&m, 0x19, 0);
+    send(0x18, geometry, 4);
+    m.cursor[0] = 255;
+    memset(m.vram, ' ', 16);
+    m.chargen[' '] = 0;
+    if (early)
+      m.vram[5] = 0x80;
+    m.vram[0] = 0x90; /* reverse */
+    memcpy(m.vram + 1, "MENU", 4);
+    robotron_output(&m, 0x19, 0x20);
+    robotron_run(&m, 80000);
+    robotron_video(&m, pixels, &w, &h);
+    assert(w == 64 && h == 8);
+    assert(pixels[48] == (early ? 0xff101812 : 0xff83e7a0));
+    m.vram[5] = 0x80;
+    robotron_run(&m, 80000);
+    robotron_video(&m, pixels, &w, &h);
+    assert(pixels[48] == 0xff101812);
+  }
+  /* Example 4 prints 00h, which requests four parameters. Starting
+   * immediately interrupts that request. A real Stop does not. */
+  for (int reset = 0; reset < 2; reset++) {
+    robotron_output(&m, 0x19, reset ? 0 : 0x40);
+    assert(!(robotron_input(&m, 0x19) & 4));
+    robotron_output(&m, 0x19, 0x20);
+    assert((robotron_input(&m, 0x19) & 12) == (reset ? 12 : 4));
+    assert((robotron_input(&m, 0x19) & 12) == 4);
+  }
+}
+
 static void display_latched_rows(void) {
   unsigned w, h;
   init();
@@ -1991,6 +2028,7 @@ int main(void) {
   display();
   display_fifo();
   display_schedule();
+  display_menu_order();
   display_latched_rows();
   display_byte_fetch();
   display_scanlines();

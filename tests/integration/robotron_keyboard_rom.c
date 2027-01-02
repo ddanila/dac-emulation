@@ -13,7 +13,11 @@ static void run(unsigned ticks) {
     ticks -= n;
     while (m.rx.count) {
       assert(count < 256);
-      received[count++] = robotron_sio_read(&m, 0);
+      /* INFO 1991/3 example 5 polls RR0 and RR1 before each data byte. */
+      assert(robotron_input(&m, 0x0e) & 1);
+      robotron_output(&m, 0x0e, 1);
+      assert(!(robotron_input(&m, 0x0e) & 0x70));
+      received[count++] = robotron_input(&m, 0x0c);
     }
   }
 }
@@ -191,6 +195,27 @@ int main(int argc, char **argv) {
   press(7, 5);
   assert(count == 2 && received[0] == 0xe0 && received[1] == 'a');
   assert(!m.rx.errors);
+  /* INFO 1991/4 p.40 describes faster Space repeat with the register
+   * latch held. Measure equal windows without prescribing a multiplier. */
+  unsigned packets[2];
+  for (unsigned lock = 0; lock < 2; lock++) {
+    start(rom);
+    if (lock)
+      robotron_keyboard_key(&m.keyboard, 8, 5, 1);
+    run(400000);
+    count = 0;
+    robotron_keyboard_key(&m.keyboard, 12, 1, 1);
+    run(8000000);
+    assert(count >= 4 && !(count % 2));
+    for (unsigned i = 0; i < count; i += 2)
+      assert(received[i] == (0xe0 | (lock << 3)) && received[i + 1] == ' ');
+    packets[lock] = count / 2;
+    robotron_keyboard_release(&m.keyboard);
+    run(400000);
+  }
+  assert(packets[1] > packets[0]);
+  fprintf(stderr, "S600 Space over 8M ticks: %u plain, %u with Lock held\n",
+          packets[0], packets[1]);
   /* Removing keyboard power stops its CPU without stopping the host. */
   m.disconnected = 1;
   uint64_t keyboard_cycles = m.keyboard.cpu.cycles, host_cycles = m.cpu.cycles;

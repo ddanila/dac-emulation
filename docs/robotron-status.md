@@ -1,5 +1,7 @@
 # Current Robotron emulation status
 
+See [the 1991 Robotron classroom experiments](robotron-info.md) for field timing, controller commands, keyboard packets and printer readiness.
+
 The reference S550/CAS/S600/TOS-M configuration is not an identified specimen
 ROM set. The [machine guide](../machines/robotron1715m/README.md) describes the
 implementation; the museum's
